@@ -172,9 +172,9 @@ static void ftm3bd56_write_event(FTM3BD56State *s, uint8_t event, uint8_t status
 
     if (s->events_num == STMFTS_STACK_DEPTH-1) return; // No more space.
 
-    tmpevent[0] = event;
-    tmpevent[1] = status;
-    if (data) memcpy(&tmpevent[2], data, 6);
+    tmpevent[1] = event;
+    tmpevent[2] = status;
+    if (data) memcpy(&tmpevent[3], data, 5);
 
     memcpy(s->events[s->events_write_pos], tmpevent, sizeof(tmpevent));
     s->events_write_pos = (s->events_write_pos + 1) % STMFTS_STACK_DEPTH;

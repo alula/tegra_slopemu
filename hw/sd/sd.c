@@ -983,6 +983,14 @@ static void mmc_set_ext_csd(SDState *sd, uint64_t size)
             sd->ext_csd[179] = 0x03; // PARTITION_CONFIG = BOOT_PARTITION_ENABLE: both boot partitions enabled for boot.
             sd->ext_csd[226] = sd->bootpartsize / (128*1024); // BOOT_SIZE_MULT
         }
+
+    // set the sec_cnt (CSD 212-216)
+    int64_t blk_size = (blk_getlength(sd->blk) - (sd->bootpartsize * 2)) / 512;
+    sd->ext_csd[212] = (blk_size >> 0) & 0xff;
+    sd->ext_csd[213] = (blk_size >> 8) & 0xff;
+    sd->ext_csd[214] = (blk_size >> 16) & 0xff;
+    sd->ext_csd[215] = (blk_size >> 24) & 0xff;
+
 }
 
 static void sd_set_csd(SDState *sd, uint64_t size)
@@ -2922,13 +2930,14 @@ static void sd_realize(DeviceState *dev, Error **errp)
     }
 
     if (sd->blk) {
-        int64_t blk_size;
+        //int64_t blk_size;
 
         if (!blk_supports_write_perm(sd->blk)) {
             error_setg(errp, "Cannot use read-only drive as SD card");
             return;
         }
 
+        #if 0
         blk_size = blk_getlength(sd->blk);
         if (blk_size > 0 && !is_power_of_2(blk_size) && !sd->emmc) {
             int64_t blk_size_aligned = pow2ceil(blk_size);
@@ -2950,6 +2959,7 @@ static void sd_realize(DeviceState *dev, Error **errp)
 
             return;
         }
+        #endif
 
         ret = blk_set_perm(sd->blk, BLK_PERM_CONSISTENT_READ | BLK_PERM_WRITE,
                            BLK_PERM_ALL, errp);

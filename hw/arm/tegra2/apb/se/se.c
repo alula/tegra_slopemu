@@ -186,6 +186,7 @@ static const VMStateDescription vmstate_tegra_se = {
     }
 };
 
+#if 0
 static void se_log_hexdump(const char *prefix,
                            const void *bufptr, size_t size)
 {
@@ -195,6 +196,7 @@ static void se_log_hexdump(const char *prefix,
         qemu_log_unlock(f);
     }
 }
+#endif
 
 // RSA code is copied from / based on akcipher-gcrypt.c.inc. The crypto/ code requires using DER keys, which we want to avoid.
 
@@ -1189,16 +1191,16 @@ static void tegra_se_priv_write(void *opaque, hwaddr offset,
                                             memcpy(iv, s->srk_iv, 0x10);
                                     }
 
-                                    if (!ctxsave)
-                                        qemu_log("tegra_se_aes_info keyindex = %u, cfg_dst = %u, tmpmode = 0x%x, mode = %d, encrypt = %d, perkey[%u] = 0x%x\n", keyindex, cfg_dst, tmpmode, mode, encrypt,  keyindex, (s->regs.SE_CRYPTO_SECURITY_PERKEY & (1<<keyindex))!=0);
-                                    else
-                                        qemu_log("tegra_se_aes_info cfg_dst = %u, tmpmode = 0x%x, ctxsave_src = 0x%x\n", cfg_dst, tmpmode, ctxsave_src);
-                                    se_log_hexdump("tegra_se_aes_key", key, qcrypto_cipher_get_key_len(cipher_alg));
-                                    se_log_hexdump("tegra_se_crypto_input", databuf_in, 0x10);
+                                    // if (!ctxsave)
+                                    //     qemu_log("tegra_se_aes_info keyindex = %u, cfg_dst = %u, tmpmode = 0x%x, mode = %d, encrypt = %d, perkey[%u] = 0x%x\n", keyindex, cfg_dst, tmpmode, mode, encrypt,  keyindex, (s->regs.SE_CRYPTO_SECURITY_PERKEY & (1<<keyindex))!=0);
+                                    // else
+                                    //     qemu_log("tegra_se_aes_info cfg_dst = %u, tmpmode = 0x%x, ctxsave_src = 0x%x\n", cfg_dst, tmpmode, ctxsave_src);
+                                    // se_log_hexdump("tegra_se_aes_key", key, qcrypto_cipher_get_key_len(cipher_alg));
+                                    // se_log_hexdump("tegra_se_crypto_input", databuf_in, 0x10);
 
                                     int tmpret=0;
                                     if (mode != QCRYPTO_CIPHER_MODE_ECB) {
-                                        se_log_hexdump("tegra_se_crypto_iv", iv, sizeof(iv));
+                                        // se_log_hexdump("tegra_se_crypto_iv", iv, sizeof(iv));
                                         tmpret = qcrypto_cipher_setiv(cipher, (uint8_t*)iv, sizeof(iv), &err);
                                     }
 
@@ -1208,7 +1210,7 @@ static void tegra_se_priv_write(void *opaque, hwaddr offset,
                                         memcmp(databuf_in, &s->aes_dataoverride[keyindex*0x8], 0x10)==0) {
 
                                         memcpy(databuf_out, &s->aes_dataoverride[keyindex*0x8 + 0x4], 0x10);
-                                        se_log_hexdump("tegra_se_crypto_output_overridden", databuf_out, 0x10);
+                                        // se_log_hexdump("tegra_se_crypto_output_overridden", databuf_out, 0x10);
                                     }
                                     else if (tmpret==0) {
                                         if (encrypt) {
@@ -1253,7 +1255,7 @@ static void tegra_se_priv_write(void *opaque, hwaddr offset,
                                             }
                                         }
 
-                                        se_log_hexdump("tegra_se_crypto_output", databuf_out, 0x10);
+                                        // se_log_hexdump("tegra_se_crypto_output", databuf_out, 0x10);
                                     }
                                 }
 

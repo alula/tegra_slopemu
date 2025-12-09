@@ -414,7 +414,7 @@ static void tegrax1_create_cpus(MemoryRegion *cop_sysmem, MemoryRegion *ape_sysm
     int i;
 
     Object *cluster = object_new(TYPE_CPU_CLUSTER);
-    qdev_prop_set_uint32(DEVICE(cluster), "cluster-id", 0);
+    qdev_prop_set_uint32(DEVICE(cluster), "cluster-id", 1);
 
     for (i = 0; i < TEGRAX1_CCPLEX_NCORES; i++) {
         Object *cpuobj = object_new(ARM_CPU_TYPE_NAME("cortex-a57"));
@@ -440,7 +440,7 @@ static void tegrax1_create_cpus(MemoryRegion *cop_sysmem, MemoryRegion *ape_sysm
 
     /* BPMP */
     cluster = object_new(TYPE_CPU_CLUSTER);
-    qdev_prop_set_uint32(DEVICE(cluster), "cluster-id", 1);
+    qdev_prop_set_uint32(DEVICE(cluster), "cluster-id", 0);
 
     Object *cpuobj = object_new(ARM_CPU_TYPE_NAME("arm7tdmi"));
     object_property_add_child(cluster, "cpu[*]", cpuobj);
@@ -534,11 +534,14 @@ static void* tegra_init_sdmmc(int index, hwaddr base, qemu_irq irq, bool emmc, u
 
     di = drive_get_by_index(IF_SD, index);
     blk = di ? blk_by_legacy_dinfo(di) : NULL;
-    carddev = qdev_new(TYPE_SD_CARD);
+    carddev = qdev_new(emmc ? TYPE_EMMC : TYPE_SD_CARD);
     qdev_prop_set_drive(carddev, "drive", blk);
-    qdev_prop_set_bit(carddev, "emmc", emmc);
-    if (emmc) qdev_prop_set_uint32(carddev, "bootpartsize", bootpartsize);
-    qdev_prop_set_bit(carddev, "single-reset", true);
+    // qdev_prop_set_bit(carddev, "emmc", emmc);
+    if (emmc) {
+        qdev_prop_set_uint32(carddev, "boot-partition-size", bootpartsize);
+        qdev_prop_set_uint32(carddev, "boot-config", 0x03); // both boot partitions enabled for boot.
+    }
+    qdev_prop_set_bit(carddev, "single-reset", false);
     qdev_realize_and_unref(carddev, qdev_get_child_bus(tmpdev, "sd-bus"), &error_fatal);
     return tmpdev;
 }
@@ -802,17 +805,17 @@ static void __tegrax1_init(MachineState *machine)
     tegra_mc_dev = qdev_new("tegra.mc");
     qdev_prop_set_uint32(tegra_mc_dev, "ram_size_kb", machine->ram_size / SZ_1K);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tegra_mc_dev), &error_fatal);
-    //sysbus_mmio_map(SYS_BUS_DEVICE(tegra_mc_dev), 0, TEGRA_MC_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(tegra_mc_dev), 0, TEGRA_MC_BASE);
 
     tegra_mc0_dev = qdev_new("tegra.mc");
     qdev_prop_set_uint32(tegra_mc0_dev, "ram_size_kb", machine->ram_size / SZ_1K);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tegra_mc0_dev), &error_fatal);
-    //sysbus_mmio_map(SYS_BUS_DEVICE(tegra_mc0_dev), 0, TEGRA_MC0_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(tegra_mc0_dev), 0, TEGRA_MC0_BASE);
 
     tegra_mc1_dev = qdev_new("tegra.mc");
     qdev_prop_set_uint32(tegra_mc1_dev, "ram_size_kb", machine->ram_size / SZ_1K);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tegra_mc1_dev), &error_fatal);
-    //sysbus_mmio_map(SYS_BUS_DEVICE(tegra_mc1_dev), 0, TEGRA_MC1_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(tegra_mc1_dev), 0, TEGRA_MC1_BASE);
 
     /* PCIE */
     tegra_pcie_dev = tegra_init_dummyio(IO_PCIE_PHYS, SZ_256K, "tegra.pcie", false);
@@ -825,7 +828,7 @@ static void __tegrax1_init(MachineState *machine)
 
     tegra_ape_dev = qdev_new("tegra.ape");
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tegra_ape_dev), &error_fatal);
-    //sysbus_mmio_map(SYS_BUS_DEVICE(tegra_ape_dev), 0, TEGRA_APE_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(tegra_ape_dev), 0, TEGRA_APE_BASE);
 
     /* DDS */
     tegra_dds_dev = tegra_init_dummyio(TEGRA_DDS_BASE, TEGRA_DDS_SIZE, "tegra.dds", true);

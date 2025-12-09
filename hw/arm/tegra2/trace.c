@@ -242,8 +242,8 @@ void tegra_trace_cdma(uint32_t data, uint32_t is_gather, uint32_t ch_id)
 static void * trace_viewer_cmd_handler(void *arg)
 {
     tegra_timer_us **timer_us = (void *) &tegra_timer_us_dev;
-    tegra_timer **timer3 = (void *) &tegra_timer3_dev;
-    tegra_timer **timer2 = (void *) &tegra_timer2_dev;
+    tegra_timer **timer3 = (void *) &tegra_timer_devs[3];
+    tegra_timer **timer2 = (void *) &tegra_timer_devs[2];
     uint32_t freq;
     uint32_t cmd;
 

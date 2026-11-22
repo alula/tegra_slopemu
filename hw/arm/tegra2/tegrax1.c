@@ -837,7 +837,7 @@ static void __tegrax1_init(MachineState *machine)
 
     tegra_ape_dev = qdev_new("tegra.ape");
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tegra_ape_dev), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(tegra_ape_dev), 0, TEGRA_APE_BASE);
+    /* Mapped through tz-ppc, see ppcinfo_table. */
 
     /* DDS */
     tegra_dds_dev = tegra_init_dummyio(TEGRA_DDS_BASE, TEGRA_DDS_SIZE, "tegra.dds", true);

@@ -182,7 +182,7 @@ static hwaddr tegra_ahb_gizmo_adjust_offset(hwaddr offset)
 {
     if (tegra_board >= TEGRAX1_BOARD) { // Convert X1 offsets to TEGRA2.
         if (offset >= AHB_ARBITRATION_CPU_ABORT_INFO_OFFSET && offset <= AHB_ARBITRATION_COP_ABORT_ADDR_OFFSET) {
-            if (offset == AHB_ARBITRATION_CPU_ABORT_INFO_OFFSET || AHB_ARBITRATION_COP_ABORT_INFO_OFFSET) // These sets of regs were swapped since TEGRA2->X1.
+            if (offset == AHB_ARBITRATION_CPU_ABORT_INFO_OFFSET || offset == AHB_ARBITRATION_COP_ABORT_INFO_OFFSET) // These sets of regs were swapped since TEGRA2->X1.
                 offset += 0x4;
             else
                 offset -= 0x4;

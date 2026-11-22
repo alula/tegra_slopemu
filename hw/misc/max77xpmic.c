@@ -93,7 +93,7 @@ static int max77xpmic_send(I2CSlave *i2c, uint8_t data)
         if (addr < sizeof(s->regs)) {
             s->regs[addr] = data;
 
-            if ((addr >= 0x23 && addr <= 0x31) && (addr & 0x1) == 0x1) { // CNFG1_Lx
+            if ((addr >= 0x23 && addr <= 0x33) && (addr & 0x1) == 0x1) { // CNFG1_L0..L8
                 if ((data >> 6) == 0x3) { // PWR_MD_Lx = normal mode
                     s->regs[addr+1] |= BIT(3); // CNFG2_Lx POK_Lxx = voltage above POK threshold
                 }

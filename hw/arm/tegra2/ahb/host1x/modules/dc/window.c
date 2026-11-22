@@ -287,8 +287,15 @@ static void fetch_surface(display_window *win, uint8_t *dst, uint32_t width,
         uint8_t *row = dst + (size_t)y * linesize;
 
         for (uint32_t x = 0; x < width; x++) {
-            uint64_t off = block_linear_offset(h_offset + x * bpp, v_offset + y, gobs_x, bh);
-            memcpy(row + x * bpp, tiled + off, bpp);
+            uint64_t xb = (uint64_t)h_offset + x * bpp;
+            uint64_t off = block_linear_offset(xb, v_offset + y, gobs_x, bh);
+
+            /* Texels outside the surface (bad offsets or sizes) are black. */
+            if (xb + bpp > stride || off + bpp > size) {
+                memset(row + x * bpp, 0, bpp);
+            } else {
+                memcpy(row + x * bpp, tiled + off, bpp);
+            }
         }
     }
 }

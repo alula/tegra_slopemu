@@ -50,6 +50,9 @@ void tegra_gpu_core_free(TegraGpuCore *core);
  */
 bool tegra_gpu_core_init_gl(TegraGpuCore *core, const char *drm_device);
 
+/* Write the GLSL of translated shaders to files in @dir; NULL disables. */
+void tegra_gpu_core_set_shader_dump_dir(TegraGpuCore *core, const char *dir);
+
 /* Log every method call, by class. */
 void tegra_gpu_core_set_trace(TegraGpuCore *core, bool enable);
 

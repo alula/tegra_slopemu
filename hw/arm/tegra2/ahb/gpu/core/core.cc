@@ -99,6 +99,11 @@ bool tegra_gpu_core_init_gl(TegraGpuCore *core, const char *drm_device)
     return core->core.init_gl(drm_device ? drm_device : "");
 }
 
+void tegra_gpu_core_set_shader_dump_dir(TegraGpuCore *core, const char *dir)
+{
+    core->core.shaders().set_dump_dir(dir ? dir : "");
+}
+
 void tegra_gpu_core_set_trace(TegraGpuCore *core, bool enable)
 {
     core->core.set_trace(enable);

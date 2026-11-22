@@ -31,6 +31,8 @@ const char *class_name(uint32_t class_id);
 constexpr uint32_t kFirstEngineMethod = 0x60;
 constexpr uint32_t kFirstMacroMethod = 0xe00;
 
+using EngineRegs = std::array<uint32_t, kFirstMacroMethod>;
+
 class Engine {
 public:
     Engine(Channel &channel, uint32_t class_id) : channel_(channel), class_id_(class_id) {}
@@ -58,7 +60,7 @@ public:
         on_write(method, value);
     }
     uint32_t reg(uint32_t method) const { return regs_[method]; }
-    const std::array<uint32_t, kFirstMacroMethod> &regs() const { return regs_; }
+    const EngineRegs &regs() const { return regs_; }
 
     /* A macro call has finished executing. */
     virtual void on_macro_done() {}
@@ -77,8 +79,8 @@ protected:
 
 private:
     uint32_t class_id_;
-    std::array<uint32_t, kFirstMacroMethod> regs_{};
-    std::array<uint32_t, kFirstMacroMethod> shadow_{};
+    EngineRegs regs_{};
+    EngineRegs shadow_{};
 };
 
 std::unique_ptr<Engine> make_engine(Channel &channel, uint32_t class_id);

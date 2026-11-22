@@ -26,6 +26,7 @@ public:
     Channel(Core &core, uint32_t id, uint64_t pdb, bool big_page_64k);
 
     uint32_t id() const { return id_; }
+    Core &core() { return core_; }
     GpuMemory &memory() { return memory_; }
 
     /* Process GPFIFO entries [get, put). */

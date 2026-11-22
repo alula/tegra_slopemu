@@ -37,6 +37,15 @@ enum : uint32_t {
     kIndexU32 = 2,
 };
 
+constexpr uint32_t kNumStages = 5;
+constexpr uint32_t kNumConstBuffers = 18;
+
+struct ConstBufferBinding {
+    uint64_t address = 0;
+    uint32_t size = 0;
+};
+using ConstBufferBindings = ConstBufferBinding[kNumStages][kNumConstBuffers];
+
 struct DrawCall {
     Topology topology = Topology::Points;
     bool indexed = false;

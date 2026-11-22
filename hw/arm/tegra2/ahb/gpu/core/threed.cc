@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "channel.h"
+#include "core.h"
 #include "draw.h"
 #include "engine.h"
 #include "i2m.h"
@@ -72,14 +73,6 @@ enum : uint32_t {
     kRtHeight = 3,
     kRtFormat = 4,
     kRtTileMode = 5,
-};
-
-constexpr uint32_t kNumStages = 5;
-constexpr uint32_t kNumConstBuffers = 18;
-
-struct ConstBufferBinding {
-    uint64_t address = 0;
-    uint32_t size = 0;
 };
 
 class ThreedEngine : public Engine {
@@ -278,6 +271,11 @@ private:
                           call.inline_indices.empty() ? "" : " inline",
                           call.instance_count > 1 ? "many" : "1", stages,
                           reg(kRenderTarget0 + uint32_t(kRtFormat)));
+        const GraphicsPipeline *pipeline = channel_.core().shaders().get(
+            channel_.memory(), regs(), const_buffers_, call.topology);
+        if (!pipeline) {
+            return;
+        }
         channel_.trace("3d: draw topology %u first %u count %u instances %u indexed %d",
                        uint32_t(call.topology), call.first, call.count, call.instance_count,
                        call.indexed);
@@ -501,7 +499,7 @@ private:
     bool draw_indexed_ = false;
     uint32_t instance_count_ = 0;
     std::vector<uint32_t> inline_indices_;
-    ConstBufferBinding const_buffers_[kNumStages][kNumConstBuffers];
+    ConstBufferBindings const_buffers_;
 };
 
 } // namespace

@@ -137,6 +137,9 @@ class Launcher:
         if "egl_device" in gpu:
             self.args += ["-global",
                           f"driver=tegra.gpu,property=egl-device,value={gpu['egl_device']}"]
+        if "shader_dump_dir" in gpu:
+            self.args += ["-global", "driver=tegra.gpu,property=shader-dump-dir,"
+                          f"value={self.path(gpu['shader_dump_dir'])}"]
         self.args += ["-chardev", "stdio,id=char0", "-serial", "chardev:char0"]
 
         fuses = cfg.get("fuses", {})

@@ -17,6 +17,8 @@ trace = ["sdhci_error"]
 [gpu]
 # gl = false
 # egl_device = "/dev/dri/renderD128"
+# Write the GLSL of translated shaders here.
+# shader_dump_dir = "shaders"
 
 [fuses]
 cache = "fuse_cached_t210.bin"

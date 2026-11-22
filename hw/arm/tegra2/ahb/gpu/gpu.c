@@ -57,6 +57,7 @@ typedef struct tegra_gpu_state {
     bool trace_methods;
     bool gl;
     char *egl_device;
+    char *shader_dump_dir;
 
     qemu_irq irq_stall;
     qemu_irq irq_nonstall;
@@ -301,6 +302,7 @@ static void tegra_gpu_priv_realize(DeviceState *dev, Error **errp)
     if (s->gl) {
         tegra_gpu_core_init_gl(s->core, s->egl_device);
     }
+    tegra_gpu_core_set_shader_dump_dir(s->core, s->shader_dump_dir);
 }
 
 static Property tegra_gpu_properties[] = {
@@ -308,6 +310,8 @@ static Property tegra_gpu_properties[] = {
     DEFINE_PROP_BOOL("gl", tegra_gpu, gl, true),
     /* DRM node of the host GPU to render with, e.g. /dev/dri/renderD128. */
     DEFINE_PROP_STRING("egl-device", tegra_gpu, egl_device),
+    /* Directory to write the GLSL of translated shaders to. */
+    DEFINE_PROP_STRING("shader-dump-dir", tegra_gpu, shader_dump_dir),
     DEFINE_PROP_END_OF_LIST(),
 };
 

@@ -78,5 +78,6 @@ private:
 };
 
 std::unique_ptr<Engine> make_engine(Channel &channel, uint32_t class_id);
+std::unique_ptr<Engine> make_threed_engine(Channel &channel);
 
 } // namespace tegra_gpu

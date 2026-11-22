@@ -355,3 +355,18 @@ void Channel::log_unimp(const char *fmt, ...)
 }
 
 } // namespace tegra_gpu
+
+namespace tegra_gpu {
+
+void Channel::trace(const char *fmt, ...)
+{
+    if (!core_.trace()) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    core_.vlog(fmt, ap);
+    va_end(ap);
+}
+
+} // namespace tegra_gpu

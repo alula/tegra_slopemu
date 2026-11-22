@@ -25,9 +25,6 @@ constexpr uint32_t kGobWidthShift = 6;
 constexpr uint32_t kGobHeightShift = 3;
 constexpr uint32_t kGobShift = kGobWidthShift + kGobHeightShift;
 
-/* Refuse to touch surfaces larger than this; such state is garbage. */
-constexpr uint64_t kMaxSurfaceSize = 256ull << 20;
-
 /* Scatter the low bits of @value into the set bits of @mask. */
 constexpr uint32_t pdep(uint32_t value, uint32_t mask)
 {
@@ -122,9 +119,8 @@ uint64_t Surface::size() const
     return (uint64_t(gobs_x) << (kGobShift + block_height_log2)) * blocks_y;
 }
 
-uint64_t Surface::offset(uint32_t x, uint32_t y) const
+uint64_t Surface::offset_bytes(uint32_t xb, uint32_t y) const
 {
-    const uint32_t xb = x * bytes_per_pixel;
     if (pitch_linear) {
         return uint64_t(y) * pitch + xb;
     }
@@ -138,6 +134,43 @@ uint64_t Surface::offset(uint32_t x, uint32_t y) const
            (uint64_t(xb >> kGobWidthShift) << (kGobShift + block_height_log2)) +
            (uint64_t(gob_y) << kGobShift) +
            pdep(xb, kSwizzleXBits) + pdep(y, kSwizzleYBits);
+}
+
+void Surface::row_span(uint32_t xb_end, uint32_t y0, uint32_t y1, uint64_t &begin,
+                       uint64_t &end) const
+{
+    if (y0 >= y1) {
+        begin = end = 0;
+        return;
+    }
+    if (pitch_linear) {
+        begin = uint64_t(y0) * pitch;
+        end = uint64_t(y1 - 1) * pitch + xb_end;
+        return;
+    }
+    const uint32_t gobs_x = div_ceil_shift(width * bytes_per_pixel, kGobWidthShift);
+    const uint64_t block_row = uint64_t(gobs_x) << (kGobShift + block_height_log2);
+    const uint32_t shift = kGobHeightShift + block_height_log2;
+    begin = (y0 >> shift) * block_row;
+    end = (((y1 - 1) >> shift) + 1) * block_row;
+}
+
+bool SurfaceWindow::load(GpuMemory &memory, const Surface &surface, uint32_t xb_end,
+                         uint32_t y0, uint32_t y1, bool read)
+{
+    uint64_t end;
+    surface_ = surface;
+    surface.row_span(xb_end, y0, y1, begin_, end);
+    if (end - begin_ > kMaxSurfaceSize) {
+        return false;
+    }
+    buf_.assign(end - begin_, 0);
+    return !read || memory.read(surface.address + begin_, buf_.data(), buf_.size());
+}
+
+bool SurfaceWindow::store(GpuMemory &memory) const
+{
+    return memory.write(surface_.address + begin_, buf_.data(), buf_.size());
 }
 
 bool fill_surface(GpuMemory &memory, const Surface &s, const Rect &rect, const uint8_t *pixel,

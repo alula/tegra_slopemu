@@ -124,7 +124,9 @@ arm_ss.add(files(
 tegra2_gpu_core_files = files(
   'ahb/gpu/core/channel.cc',
   'ahb/gpu/core/core.cc',
+  'ahb/gpu/core/dma.cc',
   'ahb/gpu/core/engine.cc',
+  'ahb/gpu/core/i2m.cc',
   'ahb/gpu/core/memory.cc',
   'ahb/gpu/core/mme.cc',
   'ahb/gpu/core/surface.cc',

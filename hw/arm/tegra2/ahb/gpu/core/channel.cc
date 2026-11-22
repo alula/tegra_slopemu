@@ -203,6 +203,7 @@ void Channel::macro_call(Engine &engine, uint32_t method, uint32_t value, bool l
         [&](uint32_t m) { return macro_read(engine, m); },
         [&](const char *msg) { log_unimp("mme: %s", msg); });
     macro_params_.clear();
+    engine.on_macro_done();
 }
 
 void Channel::macro_send(Engine &engine, uint32_t method, uint32_t value)
@@ -352,6 +353,16 @@ void Channel::log_unimp(const char *fmt, ...)
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     core_.log_once("gpu: ch%u: unimplemented: %s", id_, buf);
+}
+
+void Channel::log_once(const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    core_.log_once("gpu: ch%u: %s", id_, buf);
 }
 
 } // namespace tegra_gpu

@@ -36,6 +36,8 @@ public:
     bool mem_write(uint64_t va, const void *buf, size_t len);
     uint64_t timestamp() const;
     void log_unimp(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+    /* Log each distinct message once. */
+    void log_once(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
     /* Log only when method tracing is on. */
     void trace(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 

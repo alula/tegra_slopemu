@@ -8,6 +8,7 @@
 #include "engine.h"
 
 #include "channel.h"
+#include "i2m.h"
 
 namespace tegra_gpu {
 
@@ -24,11 +25,33 @@ const char *class_name(uint32_t class_id)
     }
 }
 
+namespace {
+
+/* Classes of which only the inline to memory methods are implemented. */
+class InlineToMemoryEngine : public Engine {
+public:
+    InlineToMemoryEngine(Channel &channel, uint32_t class_id)
+        : Engine(channel, class_id), i2m_(channel) {}
+
+protected:
+    void on_write(uint32_t method, uint32_t value) override { i2m_.write(*this, method, value); }
+
+private:
+    InlineToMemory i2m_;
+};
+
+} // namespace
+
 std::unique_ptr<Engine> make_engine(Channel &channel, uint32_t class_id)
 {
     switch (class_id) {
     case kClassThreed:
         return make_threed_engine(channel);
+    case kClassDma:
+        return make_dma_engine(channel);
+    case kClassInlineToMemory:
+    case kClassCompute:
+        return std::make_unique<InlineToMemoryEngine>(channel, class_id);
     default:
         return std::make_unique<Engine>(channel, class_id);
     }

@@ -31,7 +31,44 @@ struct Surface {
 
     uint64_t size() const;
     /* Byte offset of pixel (x, y). */
-    uint64_t offset(uint32_t x, uint32_t y) const;
+    uint64_t offset(uint32_t x, uint32_t y) const { return offset_bytes(x * bytes_per_pixel, y); }
+    /* Byte offset of byte @xb of row @y. */
+    uint64_t offset_bytes(uint32_t xb, uint32_t y) const;
+    /*
+     * The bytes of rows [y0, y1) up to byte @xb_end of each row: [begin, end).
+     * Block linear surfaces cover whole rows of blocks.
+     */
+    void row_span(uint32_t xb_end, uint32_t y0, uint32_t y1, uint64_t &begin, uint64_t &end) const;
+    /* Contiguous bytes starting at byte @xb of a row. */
+    uint32_t run_bytes(uint32_t xb) const { return pitch_linear ? UINT32_MAX : 16 - (xb & 15); }
+};
+
+/* Refuse to touch surfaces larger than this; such state is garbage. */
+constexpr uint64_t kMaxSurfaceSize = 256ull << 20;
+
+/* A host copy of the rows of a surface that an operation touches. */
+class SurfaceWindow {
+public:
+    /*
+     * Rows [y0, y1), bytes [0, xb_end) of each. With @read false the
+     * window starts zeroed, for when every byte of it is overwritten.
+     */
+    bool load(GpuMemory &memory, const Surface &surface, uint32_t xb_end, uint32_t y0,
+              uint32_t y1, bool read = true);
+    bool store(GpuMemory &memory) const;
+
+    /* Byte @xb of row @y, nullptr if outside the window. */
+    uint8_t *at(uint32_t xb, uint32_t y)
+    {
+        const uint64_t off = surface_.offset_bytes(xb, y);
+        return off >= begin_ && off < begin_ + buf_.size() ? &buf_[off - begin_] : nullptr;
+    }
+    const Surface &surface() const { return surface_; }
+
+private:
+    Surface surface_;
+    uint64_t begin_ = 0;
+    std::vector<uint8_t> buf_;
 };
 
 struct Rect {

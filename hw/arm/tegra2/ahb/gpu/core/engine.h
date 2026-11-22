@@ -58,6 +58,10 @@ public:
         on_write(method, value);
     }
     uint32_t reg(uint32_t method) const { return regs_[method]; }
+    const std::array<uint32_t, kFirstMacroMethod> &regs() const { return regs_; }
+
+    /* A macro call has finished executing. */
+    virtual void on_macro_done() {}
 
 protected:
     virtual void on_write(uint32_t method, uint32_t value) { (void)method; (void)value; }
@@ -79,5 +83,6 @@ private:
 
 std::unique_ptr<Engine> make_engine(Channel &channel, uint32_t class_id);
 std::unique_ptr<Engine> make_threed_engine(Channel &channel);
+std::unique_ptr<Engine> make_dma_engine(Channel &channel);
 
 } // namespace tegra_gpu

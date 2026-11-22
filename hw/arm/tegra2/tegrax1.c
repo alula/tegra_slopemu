@@ -930,6 +930,9 @@ static void __tegrax1_init(MachineState *machine)
      */
     object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank5-port3",
                             BIT(6) | BIT(7), &error_abort);
+    /* Game card detect (GPIO S3) is active-low: no game card inserted. */
+    object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank4-port2",
+                            BIT(3), &error_abort);
 
     /* Power managment controller */
     tegra_pmc_dev = tegra_init_obj_simple(TEGRA_PMC_BASE, NULL, "tegra.pmc", true);

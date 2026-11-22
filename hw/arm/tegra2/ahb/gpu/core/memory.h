@@ -1,0 +1,43 @@
+/*
+ * Tegra X1 GM20B GPU core: GPU virtual memory (GMMU).
+ *
+ * This work is licensed under the terms of the GNU GPL, version 2 or
+ * later.  See the COPYING file in the top-level directory.
+ */
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+
+#include "gpu_core.h"
+
+namespace tegra_gpu {
+
+class GpuMemory {
+public:
+    GpuMemory(const TegraGpuHost &host, uint64_t pdb, bool big_page_64k)
+        : host_(host), pdb_(pdb), big_page_64k_(big_page_64k) {}
+
+    uint64_t pdb() const { return pdb_; }
+    bool big_page_64k() const { return big_page_64k_; }
+
+    bool read(uint64_t va, void *buf, size_t len);
+    bool write(uint64_t va, const void *buf, size_t len);
+
+    bool read32(uint64_t va, uint32_t &out) { return read(va, &out, sizeof(out)); }
+    bool write32(uint64_t va, uint32_t value) { return write(va, &value, sizeof(value)); }
+
+    /* GPU virtual to GPU physical. Also returns the bytes left in the page. */
+    std::optional<uint64_t> translate(uint64_t va, bool is_write, uint64_t &page_left);
+
+private:
+    template <typename F> bool access(uint64_t va, size_t len, bool is_write, F &&fn);
+
+    const TegraGpuHost &host_;
+    uint64_t pdb_;
+    bool big_page_64k_;
+};
+
+} // namespace tegra_gpu

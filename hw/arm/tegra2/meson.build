@@ -118,3 +118,16 @@ arm_ss.add(files(
   'ahb/host1x/modules/host1x/host1x.c',
   'ahb/host1x/modules/host1x/host1x_module.c',
 ), tegra2_dep)
+
+# GPU command processing, in C++. It only talks to QEMU through
+# ahb/gpu/core/gpu_core.h, so it needs no QEMU headers.
+tegra2_gpu_core = static_library('tegra2_gpu_core',
+  files(
+    'ahb/gpu/core/channel.cc',
+    'ahb/gpu/core/core.cc',
+    'ahb/gpu/core/engine.cc',
+    'ahb/gpu/core/memory.cc',
+  ),
+  override_options: ['cpp_std=gnu++20'],
+  pic: true)
+arm_ss.add(declare_dependency(link_with: tegra2_gpu_core))

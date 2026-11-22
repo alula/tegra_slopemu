@@ -1,0 +1,66 @@
+/*
+ * Tegra X1 GM20B GPU core: engine classes.
+ *
+ * This work is licensed under the terms of the GNU GPL, version 2 or
+ * later.  See the COPYING file in the top-level directory.
+ */
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+
+namespace tegra_gpu {
+
+class Channel;
+
+/* Object classes, as bound with SET_OBJECT. */
+enum ClassId : uint32_t {
+    kClassTwod = 0x902D,          /* FERMI_TWOD_A */
+    kClassInlineToMemory = 0xA140, /* KEPLER_INLINE_TO_MEMORY_B */
+    kClassGpfifo = 0xB06F,        /* MAXWELL_CHANNEL_GPFIFO_A */
+    kClassDma = 0xB0B5,           /* MAXWELL_DMA_COPY_A */
+    kClassThreed = 0xB197,        /* MAXWELL_B */
+    kClassCompute = 0xB1C0,       /* MAXWELL_COMPUTE_B */
+};
+
+const char *class_name(uint32_t class_id);
+
+/* Engine methods are word offsets 0x60..0xdff, MME calls start at 0xe00. */
+constexpr uint32_t kFirstEngineMethod = 0x60;
+constexpr uint32_t kFirstMacroMethod = 0xe00;
+
+class Engine {
+public:
+    Engine(Channel &channel, uint32_t class_id) : channel_(channel), class_id_(class_id) {}
+    virtual ~Engine() = default;
+
+    uint32_t class_id() const { return class_id_; }
+
+    /* @method is a word offset. */
+    void write(uint32_t method, uint32_t value)
+    {
+        regs_[method] = value;
+        on_write(method, value);
+    }
+    uint32_t reg(uint32_t method) const { return regs_[method]; }
+
+protected:
+    virtual void on_write(uint32_t method, uint32_t value) { (void)method; (void)value; }
+
+    uint64_t reg64(uint32_t hi_method) const
+    {
+        return (uint64_t(regs_[hi_method]) << 32) | regs_[hi_method + 1];
+    }
+
+    Channel &channel_;
+
+private:
+    uint32_t class_id_;
+    std::array<uint32_t, kFirstMacroMethod> regs_{};
+};
+
+std::unique_ptr<Engine> make_engine(Channel &channel, uint32_t class_id);
+
+} // namespace tegra_gpu

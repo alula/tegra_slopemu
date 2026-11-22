@@ -1,0 +1,57 @@
+/*
+ * Tegra X1 GM20B GPU core: command processing.
+ *
+ * This work is licensed under the terms of the GNU GPL, version 2 or
+ * later.  See the COPYING file in the top-level directory.
+ *
+ * C interface between the QEMU device (gpu.c) and the C++ core. Only
+ * standard C types are used here, so that the core does not need any
+ * QEMU headers.
+ */
+
+#ifndef TEGRA_GPU_CORE_H
+#define TEGRA_GPU_CORE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Services the QEMU device provides to the core. */
+typedef struct TegraGpuHost {
+    void *opaque;
+    /* Access GPU physical memory. Returns true on success. */
+    bool (*phys_read)(void *opaque, uint64_t addr, void *buf, uint64_t len);
+    bool (*phys_write)(void *opaque, uint64_t addr, const void *buf, uint64_t len);
+    void (*syncpt_incr)(void *opaque, uint32_t id);
+    void (*log)(void *opaque, const char *msg);
+} TegraGpuHost;
+
+/* What a channel's GPFIFO looks like, from its instance block. */
+typedef struct TegraGpuChannelDesc {
+    uint32_t id;
+    uint64_t gpfifo_base;   /* GPU virtual address */
+    uint32_t gpfifo_entries;
+    uint64_t pdb;           /* Page directory base, GPU physical */
+    bool big_page_64k;      /* Big page size is 64 KiB instead of 128 KiB */
+} TegraGpuChannelDesc;
+
+typedef struct TegraGpuCore TegraGpuCore;
+
+TegraGpuCore *tegra_gpu_core_new(const TegraGpuHost *host);
+void tegra_gpu_core_free(TegraGpuCore *core);
+
+/* Log every method call, by class. */
+void tegra_gpu_core_set_trace(TegraGpuCore *core, bool enable);
+
+/* Process GPFIFO entries [get, put) of a channel. */
+void tegra_gpu_core_submit(TegraGpuCore *core, const TegraGpuChannelDesc *desc,
+                           uint32_t get, uint32_t put);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

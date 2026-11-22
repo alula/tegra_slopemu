@@ -51,8 +51,11 @@ class Launcher:
         self.cfg = cfg
         self.base_dir = base_dir
         self.args = []
-        keyfile = cfg.get("keys", {}).get("file")
-        self.keys = parse_keyfile(self.path(keyfile)) if keyfile else {}
+        # One keys file or a list of them; later files take precedence.
+        keyfiles = cfg.get("keys", {}).get("file", [])
+        self.keys = {}
+        for keyfile in [keyfiles] if isinstance(keyfiles, str) else keyfiles:
+            self.keys.update(parse_keyfile(self.path(keyfile)))
 
     def path(self, p):
         return os.path.join(self.base_dir, os.path.expanduser(p))

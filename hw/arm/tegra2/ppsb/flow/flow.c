@@ -670,7 +670,7 @@ static void tegra_flow_csr_write(tegra_flow *s, hwaddr offset,
         case TEGRA_CCPLEX_CORE0:
         case TEGRA_CCPLEX_CORE1:
         case TEGRA_CCPLEX_CORE2:
-        case TEGRA_CCPLEX_CORE3:
+        case TEGRA_CCPLEX_CORE3: {
             bool flag=false;
             for (int i=TEGRA_CCPLEX_CORE0; i<s->num_cpu; i++) {
                 if (cpu_id!=i && s->csr[ i ].intr_flag) {
@@ -681,6 +681,7 @@ static void tegra_flow_csr_write(tegra_flow *s, hwaddr offset,
             if (flag) break;
             TRACE_IRQ_LOWER(s->iomem.addr, s->irq_cpu_event);
             break;
+        }
         case TEGRA_BPMP:
             TRACE_IRQ_LOWER(s->iomem.addr, s->irq_cop_event);
             break;

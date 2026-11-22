@@ -112,6 +112,7 @@ static uint32_t win_common_read(void *regs, uint32_t offset)
         break;
     default:
         //g_assert_not_reached();
+        break;
     }
 
     return ret;
@@ -207,6 +208,7 @@ static void win_common_write(void *regs, uint32_t offset, uint32_t value)
         break;
     default:
         //g_assert_not_reached();
+        break;
     }
 }
 

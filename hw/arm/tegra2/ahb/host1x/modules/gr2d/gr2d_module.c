@@ -101,6 +101,7 @@ void gr2d_write(struct host1x_module *module, uint32_t offset, uint32_t data)
     default:
         //g_assert_not_reached();
         //return;
+        break;
     }
 
     if (tegra_board < TEGRAX1_BOARD) offset &= 0x7f;
@@ -437,6 +438,7 @@ uint32_t gr2d_read(struct host1x_module *module, uint32_t offset)
     default:
         //g_assert_not_reached();
         //goto out;
+        break;
     }
 
     if (tegra_board < TEGRAX1_BOARD) offset &= 0x7f;

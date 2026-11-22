@@ -746,13 +746,12 @@ vubr_run(VubrDev *dev)
 static int
 vubr_parse_host_port(const char **host, const char **port, const char *buf)
 {
-    char *p = strchr(buf, ':');
+    const char *p = strchr(buf, ':');
 
     if (!p) {
         return -1;
     }
-    *p = '\0';
-    *host = strdup(buf);
+    *host = strndup(buf, p - buf);
     *port = strdup(p + 1);
     return 0;
 }

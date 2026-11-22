@@ -55,7 +55,7 @@ static uint64_t tegra_timer_shared_priv_read(void *opaque, hwaddr offset,
     uint64_t ret = 0;
 
     switch (offset) {
-    case SHARED_INTR_STATUS_OFFSET:
+    case SHARED_INTR_STATUS_OFFSET: {
         shared_intr_status_t tmp = {};
 
         for (int i=0; i<5; i++) {
@@ -68,6 +68,7 @@ static uint64_t tegra_timer_shared_priv_read(void *opaque, hwaddr offset,
 
         ret = tmp.reg32;
         break;
+    }
     case SHARED_TIMER_SECURE_CFG_OFFSET:
         ret = s->shared_timer_secure_cfg.reg32;
         break;

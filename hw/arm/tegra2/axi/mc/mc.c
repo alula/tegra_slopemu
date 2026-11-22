@@ -911,32 +911,32 @@ static uint64_t tegra_mc_priv_read(void *opaque, hwaddr offset,
     case RCOAL_AUTODISABLE_OFFSET:
         ret = s->rcoal_autodisable.reg32;
         break;
+        _Static_assert(BWSHARE_AVPC_OFFSET == SMMU_AFI_ASID_OFFSET, "BWSHARE_AVPC_OFFSET == SMMU_AFI_ASID_OFFSET");
     case BWSHARE_AVPC_OFFSET:
-        _Static_assert(BWSHARE_AVPC_OFFSET == SMMU_AFI_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_READ_SMMU_ASID_BODY(SMMU_AFI_ASID_OFFSET, TegraIommuDeviceName_Afi);
         } else {
             ret = s->bwshare_avpc.reg32;
         }
         break;
+        _Static_assert(BWSHARE_DC_OFFSET == SMMU_AVPC_ASID_OFFSET, "BWSHARE_DC_OFFSET == SMMU_AVPC_ASID_OFFSET");
     case BWSHARE_DC_OFFSET:
-        _Static_assert(BWSHARE_DC_OFFSET == SMMU_AVPC_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_READ_SMMU_ASID_BODY(SMMU_AVPC_ASID_OFFSET, TegraIommuDeviceName_Avpc);
         } else {
             ret = s->bwshare_dc.reg32;
         }
         break;
+        _Static_assert(BWSHARE_DCB_OFFSET == SMMU_DC_ASID_OFFSET, "BWSHARE_DCB_OFFSET == SMMU_DC_ASID_OFFSET");
     case BWSHARE_DCB_OFFSET:
-        _Static_assert(BWSHARE_DCB_OFFSET == SMMU_DC_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_READ_SMMU_ASID_BODY(SMMU_DC_ASID_OFFSET, TegraIommuDeviceName_Dc);
         } else {
             ret = s->bwshare_dcb.reg32;
         }
         break;
+        _Static_assert(BWSHARE_EPP_OFFSET == SMMU_DCB_ASID_OFFSET, "BWSHARE_EPP_OFFSET == SMMU_DCB_ASID_OFFSET");
     case BWSHARE_EPP_OFFSET:
-        _Static_assert(BWSHARE_EPP_OFFSET == SMMU_DCB_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_READ_SMMU_ASID_BODY(SMMU_DCB_ASID_OFFSET, TegraIommuDeviceName_Dcb);
         } else {
@@ -949,24 +949,24 @@ static uint64_t tegra_mc_priv_read(void *opaque, hwaddr offset,
     case BWSHARE_HC_OFFSET:
         ret = s->bwshare_hc.reg32;
         break;
+        _Static_assert(BWSHARE_ISP_OFFSET == SMMU_HC_ASID_OFFSET, "BWSHARE_ISP_OFFSET == SMMU_HC_ASID_OFFSET");
     case BWSHARE_ISP_OFFSET:
-        _Static_assert(BWSHARE_ISP_OFFSET == SMMU_HC_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_READ_SMMU_ASID_BODY(SMMU_HC_ASID_OFFSET, TegraIommuDeviceName_Hc);
         } else {
             ret = s->bwshare_isp.reg32;
         }
         break;
+        _Static_assert(BWSHARE_MPCORE_OFFSET == SMMU_HDA_ASID_OFFSET, "BWSHARE_MPCORE_OFFSET == SMMU_HDA_ASID_OFFSET");
     case BWSHARE_MPCORE_OFFSET:
-        _Static_assert(BWSHARE_MPCORE_OFFSET == SMMU_HDA_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_READ_SMMU_ASID_BODY(SMMU_HDA_ASID_OFFSET, TegraIommuDeviceName_Hda);
         } else {
             ret = s->bwshare_mpcore.reg32;
         }
         break;
+        _Static_assert(BWSHARE_MPEA_OFFSET == SMMU_ISP2_ASID_OFFSET, "BWSHARE_MPEA_OFFSET == SMMU_ISP2_ASID_OFFSET");
     case BWSHARE_MPEA_OFFSET:
-        _Static_assert(BWSHARE_MPEA_OFFSET == SMMU_ISP2_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_READ_SMMU_ASID_BODY(SMMU_ISP2_ASID_OFFSET, TegraIommuDeviceName_Isp2);
         } else {
@@ -979,32 +979,32 @@ static uint64_t tegra_mc_priv_read(void *opaque, hwaddr offset,
     case BWSHARE_MPEC_OFFSET:
         ret = s->bwshare_mpec.reg32;
         break;
+        _Static_assert(BWSHARE_NV_OFFSET == SMMU_MSENC_NVENC_ASID_OFFSET, "BWSHARE_NV_OFFSET == SMMU_MSENC_NVENC_ASID_OFFSET");
     case BWSHARE_NV_OFFSET:
-        _Static_assert(BWSHARE_NV_OFFSET == SMMU_MSENC_NVENC_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_READ_SMMU_ASID_BODY(SMMU_MSENC_NVENC_ASID_OFFSET, TegraIommuDeviceName_MsencNvenc);
         } else {
             ret = s->bwshare_nv.reg32;
         }
         break;
+        _Static_assert(BWSHARE_PPCS_OFFSET == SMMU_NV_ASID_OFFSET, "BWSHARE_PPCS_OFFSET == SMMU_NV_ASID_OFFSET");
     case BWSHARE_PPCS_OFFSET:
-        _Static_assert(BWSHARE_PPCS_OFFSET == SMMU_NV_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_READ_SMMU_ASID_BODY(SMMU_NV_ASID_OFFSET, TegraIommuDeviceName_Nv);
         } else {
             ret = s->bwshare_ppcs.reg32;
         }
         break;
+        _Static_assert(BWSHARE_VDE_OFFSET == SMMU_NV2_ASID_OFFSET, "BWSHARE_VDE_OFFSET == SMMU_NV2_ASID_OFFSET");
     case BWSHARE_VDE_OFFSET:
-        _Static_assert(BWSHARE_VDE_OFFSET == SMMU_NV2_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_READ_SMMU_ASID_BODY(SMMU_NV2_ASID_OFFSET, TegraIommuDeviceName_Nv2);
         } else {
             ret = s->bwshare_vde.reg32;
         }
         break;
+        _Static_assert(BWSHARE_VI_OFFSET == SMMU_PPCS_ASID_OFFSET, "BWSHARE_VI_OFFSET == SMMU_PPCS_ASID_OFFSET");
     case BWSHARE_VI_OFFSET:
-        _Static_assert(BWSHARE_VI_OFFSET == SMMU_PPCS_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_READ_SMMU_ASID_BODY(SMMU_PPCS_ASID_OFFSET, TegraIommuDeviceName_Ppcs);
         } else {
@@ -1166,8 +1166,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
         TRACE_WRITE(s->iomem.addr, offset, s->emem_arb_cfg1.reg32, value);
         s->emem_arb_cfg1.reg32 = value;
         break;
+        _Static_assert(EMEM_ARB_CFG2_OFFSET == PTB_ASID_OFFSET, "EMEM_ARB_CFG2_OFFSET == PTB_ASID_OFFSET");
     case EMEM_ARB_CFG2_OFFSET: // PTB_ASID_OFFSET
-        _Static_assert(EMEM_ARB_CFG2_OFFSET == PTB_ASID_OFFSET);
         if (s->is_smmu_mc) {
             TRACE_WRITE(s->iomem.addr, offset, s->regs[offset>>2], value);
             s->regs[offset>>2] = value;
@@ -1437,8 +1437,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
         TRACE_WRITE(s->iomem.addr, offset, s->rcoal_autodisable.reg32, value);
         s->rcoal_autodisable.reg32 = value;
         break;
+        _Static_assert(BWSHARE_AVPC_OFFSET == SMMU_AFI_ASID_OFFSET, "BWSHARE_AVPC_OFFSET == SMMU_AFI_ASID_OFFSET");
     case BWSHARE_AVPC_OFFSET:
-        _Static_assert(BWSHARE_AVPC_OFFSET == SMMU_AFI_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_WRITE_SMMU_ASID_BODY(SMMU_AFI_ASID_OFFSET, TegraIommuDeviceName_Afi);
         } else {
@@ -1446,8 +1446,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
             s->bwshare_avpc.reg32 = value;
         }
         break;
+        _Static_assert(BWSHARE_DC_OFFSET == SMMU_AVPC_ASID_OFFSET, "BWSHARE_DC_OFFSET == SMMU_AVPC_ASID_OFFSET");
     case BWSHARE_DC_OFFSET:
-        _Static_assert(BWSHARE_DC_OFFSET == SMMU_AVPC_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_WRITE_SMMU_ASID_BODY(SMMU_AVPC_ASID_OFFSET, TegraIommuDeviceName_Avpc);
         } else {
@@ -1455,8 +1455,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
             s->bwshare_dc.reg32 = value;
         }
         break;
+        _Static_assert(BWSHARE_DCB_OFFSET == SMMU_DC_ASID_OFFSET, "BWSHARE_DCB_OFFSET == SMMU_DC_ASID_OFFSET");
     case BWSHARE_DCB_OFFSET:
-        _Static_assert(BWSHARE_DCB_OFFSET == SMMU_DC_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_WRITE_SMMU_ASID_BODY(SMMU_DC_ASID_OFFSET, TegraIommuDeviceName_Dc);
         } else {
@@ -1464,8 +1464,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
             s->bwshare_dcb.reg32 = value;
         }
         break;
+        _Static_assert(BWSHARE_EPP_OFFSET == SMMU_DCB_ASID_OFFSET, "BWSHARE_EPP_OFFSET == SMMU_DCB_ASID_OFFSET");
     case BWSHARE_EPP_OFFSET:
-        _Static_assert(BWSHARE_EPP_OFFSET == SMMU_DCB_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_WRITE_SMMU_ASID_BODY(SMMU_DCB_ASID_OFFSET, TegraIommuDeviceName_Dcb);
         } else {
@@ -1481,8 +1481,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
         TRACE_WRITE(s->iomem.addr, offset, s->bwshare_hc.reg32, value);
         s->bwshare_hc.reg32 = value;
         break;
+        _Static_assert(BWSHARE_ISP_OFFSET == SMMU_HC_ASID_OFFSET, "BWSHARE_ISP_OFFSET == SMMU_HC_ASID_OFFSET");
     case BWSHARE_ISP_OFFSET:
-        _Static_assert(BWSHARE_ISP_OFFSET == SMMU_HC_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_WRITE_SMMU_ASID_BODY(SMMU_HC_ASID_OFFSET, TegraIommuDeviceName_Hc);
         } else {
@@ -1490,8 +1490,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
             s->bwshare_isp.reg32 = value;
         }
         break;
+        _Static_assert(BWSHARE_MPCORE_OFFSET == SMMU_HDA_ASID_OFFSET, "BWSHARE_MPCORE_OFFSET == SMMU_HDA_ASID_OFFSET");
     case BWSHARE_MPCORE_OFFSET:
-        _Static_assert(BWSHARE_MPCORE_OFFSET == SMMU_HDA_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_WRITE_SMMU_ASID_BODY(SMMU_HDA_ASID_OFFSET, TegraIommuDeviceName_Hda);
         } else {
@@ -1499,8 +1499,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
             s->bwshare_mpcore.reg32 = value;
         }
         break;
+        _Static_assert(BWSHARE_MPEA_OFFSET == SMMU_ISP2_ASID_OFFSET, "BWSHARE_MPEA_OFFSET == SMMU_ISP2_ASID_OFFSET");
     case BWSHARE_MPEA_OFFSET:
-        _Static_assert(BWSHARE_MPEA_OFFSET == SMMU_ISP2_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_WRITE_SMMU_ASID_BODY(SMMU_ISP2_ASID_OFFSET, TegraIommuDeviceName_Isp2);
         } else {
@@ -1516,8 +1516,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
         TRACE_WRITE(s->iomem.addr, offset, s->bwshare_mpec.reg32, value);
         s->bwshare_mpec.reg32 = value;
         break;
+        _Static_assert(BWSHARE_NV_OFFSET == SMMU_MSENC_NVENC_ASID_OFFSET, "BWSHARE_NV_OFFSET == SMMU_MSENC_NVENC_ASID_OFFSET");
     case BWSHARE_NV_OFFSET:
-        _Static_assert(BWSHARE_NV_OFFSET == SMMU_MSENC_NVENC_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_WRITE_SMMU_ASID_BODY(SMMU_MSENC_NVENC_ASID_OFFSET, TegraIommuDeviceName_MsencNvenc);
         } else {
@@ -1525,8 +1525,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
             s->bwshare_nv.reg32 = value;
         }
         break;
+        _Static_assert(BWSHARE_PPCS_OFFSET == SMMU_NV_ASID_OFFSET, "BWSHARE_PPCS_OFFSET == SMMU_NV_ASID_OFFSET");
     case BWSHARE_PPCS_OFFSET:
-        _Static_assert(BWSHARE_PPCS_OFFSET == SMMU_NV_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_WRITE_SMMU_ASID_BODY(SMMU_NV_ASID_OFFSET, TegraIommuDeviceName_Nv);
         } else {
@@ -1534,8 +1534,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
             s->bwshare_ppcs.reg32 = value;
         }
         break;
+        _Static_assert(BWSHARE_VDE_OFFSET == SMMU_NV2_ASID_OFFSET, "BWSHARE_VDE_OFFSET == SMMU_NV2_ASID_OFFSET");
     case BWSHARE_VDE_OFFSET:
-        _Static_assert(BWSHARE_VDE_OFFSET == SMMU_NV2_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_WRITE_SMMU_ASID_BODY(SMMU_NV2_ASID_OFFSET, TegraIommuDeviceName_Nv2);
         } else {
@@ -1543,8 +1543,8 @@ static void tegra_mc_priv_write(void *opaque, hwaddr offset,
             s->bwshare_vde.reg32 = value;
         }
         break;
+        _Static_assert(BWSHARE_VI_OFFSET == SMMU_PPCS_ASID_OFFSET, "BWSHARE_VI_OFFSET == SMMU_PPCS_ASID_OFFSET");
     case BWSHARE_VI_OFFSET:
-        _Static_assert(BWSHARE_VI_OFFSET == SMMU_PPCS_ASID_OFFSET);
         if (s->is_smmu_mc) {
             CASE_WRITE_SMMU_ASID_BODY(SMMU_PPCS_ASID_OFFSET, TegraIommuDeviceName_Ppcs);
         } else {
@@ -2043,7 +2043,7 @@ static IOMMUTLBEntry tegra_mc_iommu_translate(IOMMUMemoryRegion *mr, hwaddr addr
     return tegra_mc_iommu_translate_for_device(tmr->dev, addr);
 }
 
-static int tegra_mc_iommu_attrs_to_index(IOMMUMemoryRegion *, MemTxAttrs) {
+static int tegra_mc_iommu_attrs_to_index(IOMMUMemoryRegion *iommu, MemTxAttrs attrs) {
     return 0;
 }
 

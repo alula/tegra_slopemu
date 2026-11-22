@@ -1945,7 +1945,8 @@ if fdt_opt == 'internal'
   assert(not fdt.found())
   libfdt_proj = subproject('dtc', required: true,
                            default_options: ['tools=false',  'yaml=disabled',
-                                             'python=disabled', 'default_library=static'])
+                                             'python=disabled', 'default_library=static',
+                                             'werror=false'])
   fdt = libfdt_proj.get_variable('libfdt_dep')
 endif
 

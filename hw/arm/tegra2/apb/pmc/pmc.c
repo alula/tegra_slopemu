@@ -381,7 +381,7 @@ static uint64_t tegra_pmc_priv_read(void *opaque, hwaddr offset,
     case REMOVE_CLAMPING_CMD_OFFSET:
         ret = s->remove_clamping_cmd.reg32;
         break;
-    case PWRGATE_STATUS_OFFSET:
+    case PWRGATE_STATUS_OFFSET: {
         pwrgate_status_t tmp = s->pwrgate_status;
 
         if (tegra_board >= TEGRAX1_BOARD) {
@@ -401,6 +401,7 @@ static uint64_t tegra_pmc_priv_read(void *opaque, hwaddr offset,
 
         ret = tmp.reg32;
         break;
+    }
     case PWRGOOD_TIMER_OFFSET:
         ret = s->pwrgood_timer.reg32;
         break;

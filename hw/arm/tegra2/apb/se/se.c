@@ -1390,13 +1390,14 @@ static void tegra_se_priv_write(void *opaque, hwaddr offset,
             }
         break;
 
-        case SE_CRYPTO_KEYTABLE_DATA_OFFSET:
+        case SE_CRYPTO_KEYTABLE_DATA_OFFSET: {
             uint32_t aes_tableoffset = s->regs.SE_CRYPTO_KEYTABLE_ADDR & 0xff;
             uint32_t keyslot = aes_tableoffset>>4;
             if (tegra_se_check_aes_keyslot_write(s, aes_tableoffset)) // *Write
                 s->aes_keytable[aes_tableoffset] = value;
             else
                 qemu_log_mask(LOG_GUEST_ERROR, "tegra.se: Ignoring attempt to write AES keytable for keyslot %"PRIu32" since *Write is locked.\n", keyslot);
+        }
         break;
 
         case SE_RSA_KEYTABLE_ADDR_OFFSET:
@@ -1414,9 +1415,10 @@ static void tegra_se_priv_write(void *opaque, hwaddr offset,
             }
         break;
 
-        case SE_RSA_KEYTABLE_DATA_OFFSET:
+        case SE_RSA_KEYTABLE_DATA_OFFSET: {
             uint32_t rsa_tableoffset = s->regs.SE_RSA_KEYTABLE_ADDR & 0xff;
             s->rsa_keytable[rsa_tableoffset] = value;
+        }
         break;
 
         case SE_CRYPTO_SECURITY_PERKEY_OFFSET ... SE_CRYPTO_SECURITY_PERKEY_OFFSET+sizeof(s->regs.SE_CRYPTO_SECURITY_PERKEY)-1:

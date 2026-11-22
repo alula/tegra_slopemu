@@ -160,7 +160,7 @@ static uint64_t tegra_wdt_priv_read(void *opaque, hwaddr offset,
     case CONFIG_OFFSET:
         ret = s->config.reg32;
         break;
-    case STATUS_OFFSET:
+    case STATUS_OFFSET: {
         status_t out = { .reg32 = s->status.reg32 };
         out.current_expiration_count = s->expiration_count+1;
 
@@ -169,6 +169,7 @@ static uint64_t tegra_wdt_priv_read(void *opaque, hwaddr offset,
 
         ret = out.reg32;
         break;
+    }
     case COMMAND_OFFSET:
         ret = s->command.reg32;
         break;

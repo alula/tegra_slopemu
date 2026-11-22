@@ -450,6 +450,7 @@ static uint32_t dc_read(void *regs, uint32_t offset)
         break;
     default:
         //g_assert_not_reached();
+        break;
     }
 
     return ret;
@@ -909,6 +910,7 @@ static void dc_write(void *regs, uint32_t offset, uint32_t value)
         break;
     default:
         //g_assert_not_reached();
+        break;
     }
 }
 

@@ -76,7 +76,10 @@ private:
         }
 
         void Release() {
-            std::destroy_n(storage.get(), used_objects);
+            // ~Storage() is empty, so destroying the union would leak whatever T owns.
+            for (size_t i = 0; i < used_objects; ++i) {
+                std::destroy_at(&storage[i].object);
+            }
             used_objects = 0;
         }
 

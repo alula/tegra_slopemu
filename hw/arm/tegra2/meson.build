@@ -127,6 +127,7 @@ tegra2_gpu_core = static_library('tegra2_gpu_core',
     'ahb/gpu/core/core.cc',
     'ahb/gpu/core/engine.cc',
     'ahb/gpu/core/memory.cc',
+    'ahb/gpu/core/mme.cc',
   ),
   override_options: ['cpp_std=gnu++20'],
   pic: true)

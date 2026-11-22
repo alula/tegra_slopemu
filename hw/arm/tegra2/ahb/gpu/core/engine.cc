@@ -36,6 +36,8 @@ protected:
         kReportSemaphoreA = 0x6c0, /* address high */
         kReportSemaphoreC = 0x6c2, /* payload */
         kReportSemaphoreD = 0x6c3, /* operation, triggers */
+        kFalcon4 = 0x8c4,
+        kShadowScratch0 = 0xd00,
     };
 
     void on_write(uint32_t method, uint32_t value) override
@@ -48,6 +50,13 @@ protected:
             break;
         case kReportSemaphoreD:
             report_semaphore(value);
+            break;
+        case kFalcon4:
+            /*
+             * Firmware call 4 changes registers that don't matter here.
+             * Macros wait for it by polling shadow scratch 0, as in yuzu.
+             */
+            set_reg(kShadowScratch0, 1);
             break;
         default:
             break;

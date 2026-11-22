@@ -39,6 +39,11 @@ enum HostMethod : uint32_t {
     kNonStallInterrupt = 0x08,
     kSyncpointA = 0x1c,
     kSyncpointB = 0x1d,
+    kLoadMmeInstructionRamPointer = 0x45,
+    kLoadMmeInstructionRam = 0x46,
+    kLoadMmeStartAddressRamPointer = 0x47,
+    kLoadMmeStartAddressRam = 0x48,
+    kSetMmeShadowRamControl = 0x49,
 };
 
 enum SemaphoreOp : uint32_t {
@@ -97,7 +102,7 @@ void Channel::process_segment(uint64_t va, uint32_t words)
 
     for (uint32_t word : buf) {
         if (dma_.count != 0) {
-            call_method(dma_.subchannel, dma_.method, word);
+            call_method(dma_.subchannel, dma_.method, word, dma_.count == 1);
             if (!dma_.non_incrementing) {
                 dma_.method++;
             }
@@ -124,7 +129,7 @@ void Channel::process_segment(uint64_t va, uint32_t words)
             dma_.increment_once = sec_op == kOneInc;
             break;
         case kImmdDataMethod:
-            call_method(subchannel, method, count);
+            call_method(subchannel, method, count, true);
             break;
         case kEndPbSegment:
             return;
@@ -141,7 +146,7 @@ void Channel::process_segment(uint64_t va, uint32_t words)
     }
 }
 
-void Channel::call_method(uint32_t subchannel, uint32_t method, uint32_t value)
+void Channel::call_method(uint32_t subchannel, uint32_t method, uint32_t value, bool last_call)
 {
     Engine *engine = subchannels_[subchannel];
 
@@ -165,11 +170,66 @@ void Channel::call_method(uint32_t subchannel, uint32_t method, uint32_t value)
     } else if (!engine) {
         log_unimp("method 0x%03x on unbound subchannel %u", method, subchannel);
     } else if (method < kFirstMacroMethod) {
-        engine->write(method, value);
+        engine->write(method, value, host_regs_[kSetMmeShadowRamControl]);
     } else {
-        /* TODO: MME macro calls. */
-        log_unimp("%s: macro call 0x%03x", class_name(engine->class_id()), method);
+        macro_call(*engine, method, value, last_call);
     }
+}
+
+void Channel::macro_call(Engine &engine, uint32_t method, uint32_t value, bool last_call)
+{
+    if (macro_method_ == 0) {
+        /* A call starts with the macro's method, its parameters follow on method + 1. */
+        if (method & 1) {
+            log_unimp("macro parameter 0x%03x without a macro call", method);
+            return;
+        }
+        macro_method_ = method;
+    } else if (method != macro_method_ && method != macro_method_ + 1) {
+        log_unimp("macro call 0x%03x interrupted by 0x%03x", macro_method_, method);
+        macro_method_ = method & ~1u;
+        macro_params_.clear();
+    }
+    macro_params_.push_back(value);
+    if (!last_call) {
+        return;
+    }
+
+    const uint32_t index = (macro_method_ - kFirstMacroMethod) >> 1;
+    macro_method_ = 0;
+    mme_.execute(
+        index, macro_params_,
+        [&](uint32_t m, uint32_t v) { macro_send(engine, m, v); },
+        [&](uint32_t m) { return macro_read(engine, m); },
+        [&](const char *msg) { log_unimp("mme: %s", msg); });
+    macro_params_.clear();
+}
+
+void Channel::macro_send(Engine &engine, uint32_t method, uint32_t value)
+{
+    if (core_.trace()) {
+        core_.log("gpu: ch%u     %-7s mme  0x%03x (+0x%04x) = 0x%08x", id_,
+                  class_name(engine.class_id()), method, method * 4, value);
+    }
+    if (method < kFirstEngineMethod) {
+        host_method(method, value);
+    } else if (method < kFirstMacroMethod) {
+        engine.write(method, value, host_regs_[kSetMmeShadowRamControl]);
+    } else {
+        log_unimp("mme: macro sent macro method 0x%03x", method);
+    }
+}
+
+uint32_t Channel::macro_read(Engine &engine, uint32_t method)
+{
+    method &= 0xfff;
+    if (method < kFirstEngineMethod) {
+        return host_regs_[method];
+    }
+    if (method < kFirstMacroMethod) {
+        return engine.reg(method);
+    }
+    return 0;
 }
 
 void Channel::host_method(uint32_t method, uint32_t value)
@@ -189,6 +249,18 @@ void Channel::host_method(uint32_t method, uint32_t value)
         break;
     case kNonStallInterrupt:
         log_unimp("host: non-stall interrupt");
+        break;
+    case kLoadMmeInstructionRamPointer:
+        mme_.set_code_pointer(value);
+        break;
+    case kLoadMmeInstructionRam:
+        mme_.load_code(value);
+        break;
+    case kLoadMmeStartAddressRamPointer:
+        mme_.set_start_pointer(value);
+        break;
+    case kLoadMmeStartAddressRam:
+        mme_.load_start(value);
         break;
     default:
         break;

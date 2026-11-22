@@ -38,9 +38,22 @@ public:
 
     uint32_t class_id() const { return class_id_; }
 
+    /* How engine method writes use the shadow copy of the registers. */
+    enum ShadowRamControl : uint32_t {
+        kShadowTrack = 0,
+        kShadowTrackWithFilter = 1,
+        kShadowPassthrough = 2,
+        kShadowReplay = 3,
+    };
+
     /* @method is a word offset. */
-    void write(uint32_t method, uint32_t value)
+    void write(uint32_t method, uint32_t value, uint32_t shadow_control)
     {
+        if (shadow_control == kShadowTrack || shadow_control == kShadowTrackWithFilter) {
+            shadow_[method] = value;
+        } else if (shadow_control == kShadowReplay) {
+            value = shadow_[method];
+        }
         regs_[method] = value;
         on_write(method, value);
     }
@@ -48,6 +61,8 @@ public:
 
 protected:
     virtual void on_write(uint32_t method, uint32_t value) { (void)method; (void)value; }
+
+    void set_reg(uint32_t method, uint32_t value) { regs_[method] = value; }
 
     uint64_t reg64(uint32_t hi_method) const
     {
@@ -59,6 +74,7 @@ protected:
 private:
     uint32_t class_id_;
     std::array<uint32_t, kFirstMacroMethod> regs_{};
+    std::array<uint32_t, kFirstMacroMethod> shadow_{};
 };
 
 std::unique_ptr<Engine> make_engine(Channel &channel, uint32_t class_id);

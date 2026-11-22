@@ -11,9 +11,11 @@
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 #include "engine.h"
 #include "memory.h"
+#include "mme.h"
 
 namespace tegra_gpu {
 
@@ -45,8 +47,11 @@ private:
     };
 
     void process_segment(uint64_t va, uint32_t words);
-    void call_method(uint32_t subchannel, uint32_t method, uint32_t value);
+    void call_method(uint32_t subchannel, uint32_t method, uint32_t value, bool last_call);
     void host_method(uint32_t method, uint32_t value);
+    void macro_call(Engine &engine, uint32_t method, uint32_t value, bool last_call);
+    void macro_send(Engine &engine, uint32_t method, uint32_t value);
+    uint32_t macro_read(Engine &engine, uint32_t method);
     void semaphore(uint32_t control);
 
     Core &core_;
@@ -56,6 +61,10 @@ private:
     std::array<uint32_t, 0x60> host_regs_{};
     std::array<Engine *, 8> subchannels_{};
     std::unordered_map<uint32_t, std::unique_ptr<Engine>> engines_;
+
+    Mme mme_;
+    uint32_t macro_method_ = 0; /* Macro being collected, 0 if none. */
+    std::vector<uint32_t> macro_params_;
 };
 
 } // namespace tegra_gpu

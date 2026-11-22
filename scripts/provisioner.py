@@ -68,26 +68,30 @@ def gpt_entry(p):
             p.name.encode("utf-16-le").ljust(72, b"\0"))
 
 
-def gpt_header(cur, backup, last_usable, disk_guid, entries_lba, entries_crc):
+def gpt_header(cur, backup, last_usable, disk_guid, entries_lba, num_entries, entries_crc):
     hdr = bytearray(struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, 0, 0,
                                 cur, backup, 34, last_usable, disk_guid,
-                                entries_lba, 128, 128, entries_crc))
+                                entries_lba, num_entries, 128, entries_crc))
     struct.pack_into("<I", hdr, 16, zlib.crc32(hdr))
     return bytes(hdr).ljust(SECTOR, b"\0")
 
 
 def build_gpt(disk_sectors, parts):
     """Return (LBA 0-33, LBA n-33..n-1) of a GPT for a disk of @disk_sectors."""
-    entries = b"".join(gpt_entry(p) for p in parts).ljust(128 * 128, b"\0")
+    # Like retail consoles, only list the real partitions: the PK11 bootloader
+    # panics (0xF0A00034) on any entry with first_lba >= last_lba.
+    entries = b"".join(gpt_entry(p) for p in parts)
     crc = zlib.crc32(entries)
+    entries = entries.ljust(128 * 128, b"\0")
+    n = len(parts)
     guid = uuid.uuid4().bytes_le
     last = disk_sectors - 34
     mbr = bytearray(SECTOR)
     mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\x00\x02\x00", 0xEE, b"\xff\xff\xff",
                                1, min(disk_sectors - 1, 0xFFFFFFFF))
     mbr[510:512] = b"\x55\xaa"
-    primary = bytes(mbr) + gpt_header(1, disk_sectors - 1, last, guid, 2, crc) + entries
-    backup = entries + gpt_header(disk_sectors - 1, 1, last, guid, disk_sectors - 33, crc)
+    primary = bytes(mbr) + gpt_header(1, disk_sectors - 1, last, guid, 2, n, crc) + entries
+    backup = entries + gpt_header(disk_sectors - 1, 1, last, guid, disk_sectors - 33, n, crc)
     return primary, backup
 
 

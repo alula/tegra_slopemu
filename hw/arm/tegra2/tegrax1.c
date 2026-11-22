@@ -924,6 +924,12 @@ static void __tegrax1_init(MachineState *machine)
                                             DIRQ(INT_GPIO5), DIRQ(INT_GPIO6),
                                             DIRQ(INT_GPIO7), DIRQ(INT_GPIO8),
                                             NULL);
+    /*
+     * The volume buttons (GPIO X6/X7) are active-low. Report them released,
+     * otherwise boot2 sees both held and boots into maintenance mode.
+     */
+    object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank5-port3",
+                            BIT(6) | BIT(7), &error_abort);
 
     /* Power managment controller */
     tegra_pmc_dev = tegra_init_obj_simple(TEGRA_PMC_BASE, NULL, "tegra.pmc", true);

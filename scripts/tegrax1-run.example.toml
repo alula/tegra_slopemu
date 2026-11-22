@@ -1,0 +1,57 @@
+# Example config for scripts/tegrax1-run.py.
+# Relative paths are resolved against the directory containing this file,
+# and "~" is expanded.
+
+qemu = "build/qemu-system-aarch64"
+memory = "4G"
+accel = "tcg,thread=multi"
+display_rotate = 90
+trace = ["sdhci_error"]
+# log = "qemu_log.txt"
+# gdb = "tcp::1234"
+# wait_for_gdb = true
+# extra_args = ["-d", "guest_errors"]
+
+[fuses]
+cache = "fuse_cached_t210.bin"
+array = "fuse_array_raw_t210.bin"
+
+[keys]
+# Values below are either a key name looked up in this file or a hex literal.
+file = "~/.switch/prod.keys"
+
+[keys.se_keyslots]
+# 0x40-byte values also set the keyslot's data override (see se.c).
+11 = "tsec_root_key_02"
+14 = "secure_boot_key"
+15 = "device_key"
+
+[keys.tsec]
+outdata = "tsec_key"
+tsec_root_key = "tsec_root_key_02"
+# package1_key = "package1_key_08"
+
+# [keys.prod_fek]
+# 0 = "00112233445566778899aabbccddeeff"
+
+[boot]
+# Boot from the real bootrom with an RCM payload loaded into IRAM:
+bios = "bootrom.bin"
+bpmp_reset_vector = 0x40010000
+[[boot.loader]]
+addr = 0x40010000
+file = "payload.bin"
+
+# Or skip the bootrom and run a payload directly:
+# bootloader = "hekate.bin"
+
+[storage]
+sd = "sd.img"
+# eMMC image layout is BOOT0 (4 MiB) || BOOT1 (4 MiB) || USER.
+# Format is taken from the extension (.qcow2 -> qcow2, otherwise raw), or set it:
+# emmc = { file = "emmc.img", format = "raw", snapshot = false }
+#
+# For a decrypted image, set bis_keys so the BIS partitions are encrypted on
+# the fly (block/nxbis.c). true means bis_key_00..03 from the keys file, or
+# give 4 key names / hex literals. user_offset defaults to 8 MiB (BOOT0+BOOT1).
+emmc = { file = "emmc.qcow2", bis_keys = true }

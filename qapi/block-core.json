@@ -3187,6 +3187,8 @@
 #
 # @snapshot-access: Since 7.0
 #
+# @nxbis: Since 9.1
+#
 # Since: 2.9
 ##
 { 'enum': 'BlockdevDriver',
@@ -3200,6 +3202,7 @@
             'iscsi',
             'luks', 'nbd', 'nfs', 'null-aio', 'null-co', 'nvme',
             { 'name': 'nvme-io_uring', 'if': 'CONFIG_BLKIO' },
+            'nxbis',
             'parallels', 'preallocate', 'qcow', 'qcow2', 'qed', 'quorum',
             'raw', 'rbd',
             { 'name': 'replication', 'if': 'CONFIG_REPLICATION' },
@@ -3362,6 +3365,35 @@
   'base': 'BlockdevOptionsGenericFormat',
   'data': { '*key-secret': 'str',
             '*header': 'BlockdevRef'} }
+
+##
+# @BlockdevOptionsNxbis:
+#
+# Driver specific block device options for nxbis, which presents a
+# plaintext Nintendo Switch eMMC image (BOOT0, BOOT1 and the GPT
+# partitioned USER area) with its BIS partitions encrypted.
+#
+# @user-offset: offset of the USER area in the image (default 8 MiB,
+#     i.e. two 4 MiB boot partitions)
+#
+# @bis-key0-secret: the ID of a QCryptoSecret object providing the
+#     32 byte BIS key 0, used by PRODINFO and PRODINFOF
+#
+# @bis-key1-secret: like @bis-key0-secret, BIS key 1, used by SAFE
+#
+# @bis-key2-secret: like @bis-key0-secret, BIS key 2, used by SYSTEM
+#
+# @bis-key3-secret: like @bis-key0-secret, BIS key 3, used by USER
+#
+# Since: 9.1
+##
+{ 'struct': 'BlockdevOptionsNxbis',
+  'base': 'BlockdevOptionsGenericFormat',
+  'data': { '*user-offset': 'size',
+            '*bis-key0-secret': 'str',
+            '*bis-key1-secret': 'str',
+            '*bis-key2-secret': 'str',
+            '*bis-key3-secret': 'str' } }
 
 ##
 # @BlockdevOptionsGenericCOWFormat:
@@ -4727,6 +4759,7 @@
       'nvme':       'BlockdevOptionsNVMe',
       'nvme-io_uring': { 'type': 'BlockdevOptionsNvmeIoUring',
                          'if': 'CONFIG_BLKIO' },
+      'nxbis':      'BlockdevOptionsNxbis',
       'parallels':  'BlockdevOptionsGenericFormat',
       'preallocate':'BlockdevOptionsPreallocate',
       'qcow2':      'BlockdevOptionsQcow2',

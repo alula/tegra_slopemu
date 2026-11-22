@@ -12,6 +12,12 @@ trace = ["sdhci_error"]
 # wait_for_gdb = true
 # extra_args = ["-d", "guest_errors"]
 
+# Host GPU rendering through headless EGL. egl_device picks a DRM node;
+# by default one is chosen automatically.
+[gpu]
+# gl = false
+# egl_device = "/dev/dri/renderD128"
+
 [fuses]
 cache = "fuse_cached_t210.bin"
 array = "fuse_array_raw_t210.bin"

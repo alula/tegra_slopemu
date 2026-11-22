@@ -121,19 +121,30 @@ arm_ss.add(files(
 
 # GPU command processing, in C++. It only talks to QEMU through
 # ahb/gpu/core/gpu_core.h, so it needs no QEMU headers.
+tegra2_gpu_core_files = files(
+  'ahb/gpu/core/channel.cc',
+  'ahb/gpu/core/core.cc',
+  'ahb/gpu/core/engine.cc',
+  'ahb/gpu/core/memory.cc',
+  'ahb/gpu/core/mme.cc',
+  'ahb/gpu/core/surface.cc',
+  'ahb/gpu/core/threed.cc',
+)
+tegra2_gpu_core_args = []
+if opengl.found()
+  tegra2_gpu_core_files += files(
+    'ahb/gpu/core/gl/context.cc',
+    'ahb/gpu/core/gl/thread.cc',
+  )
+  tegra2_gpu_core_args += ['-DTEGRA_GPU_HAVE_GL']
+endif
 tegra2_gpu_core = static_library('tegra2_gpu_core',
-  files(
-    'ahb/gpu/core/channel.cc',
-    'ahb/gpu/core/core.cc',
-    'ahb/gpu/core/engine.cc',
-    'ahb/gpu/core/memory.cc',
-    'ahb/gpu/core/mme.cc',
-    'ahb/gpu/core/surface.cc',
-    'ahb/gpu/core/threed.cc',
-  ),
+  tegra2_gpu_core_files,
+  cpp_args: tegra2_gpu_core_args,
+  dependencies: [opengl, threads],
   override_options: ['cpp_std=gnu++20'],
   pic: true)
-arm_ss.add(declare_dependency(link_with: tegra2_gpu_core))
+arm_ss.add(declare_dependency(link_with: tegra2_gpu_core, dependencies: [opengl, threads]))
 
 # yuzu's Maxwell shader recompiler (frontend, IR passes and GLSL backend), vendored without
 # external dependencies. See ahb/gpu/third_party/yuzu/README.md.

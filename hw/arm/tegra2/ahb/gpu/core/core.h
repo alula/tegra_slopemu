@@ -17,11 +17,17 @@
 #include "channel.h"
 #include "gpu_core.h"
 
+#ifdef TEGRA_GPU_HAVE_GL
+#include "gl/thread.h"
+#endif
+
 namespace tegra_gpu {
 
 class Core {
 public:
     explicit Core(const TegraGpuHost &host) : host_(host) {}
+
+    bool init_gl(const std::string &drm_device);
 
     const TegraGpuHost &host() const { return host_; }
     bool trace() const { return trace_; }
@@ -42,6 +48,9 @@ private:
     bool trace_ = false;
     std::unordered_map<uint32_t, std::unique_ptr<Channel>> channels_;
     std::unordered_set<std::string> logged_;
+#ifdef TEGRA_GPU_HAVE_GL
+    std::unique_ptr<gl::Thread> gl_;
+#endif
 };
 
 } // namespace tegra_gpu

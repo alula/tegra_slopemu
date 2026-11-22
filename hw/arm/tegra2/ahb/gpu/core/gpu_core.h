@@ -43,6 +43,13 @@ typedef struct TegraGpuCore TegraGpuCore;
 TegraGpuCore *tegra_gpu_core_new(const TegraGpuHost *host);
 void tegra_gpu_core_free(TegraGpuCore *core);
 
+/*
+ * Create the host OpenGL context used for rendering. @drm_device selects a
+ * GPU by DRM node path; NULL or "" picks one. Logs the renderer or the
+ * reason it is unavailable; without it, draws are not executed.
+ */
+bool tegra_gpu_core_init_gl(TegraGpuCore *core, const char *drm_device);
+
 /* Log every method call, by class. */
 void tegra_gpu_core_set_trace(TegraGpuCore *core, bool enable);
 

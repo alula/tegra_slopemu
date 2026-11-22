@@ -55,6 +55,8 @@ typedef struct tegra_gpu_state {
     AddressSpace *dma_as;
     TegraGpuCore *core;
     bool trace_methods;
+    bool gl;
+    char *egl_device;
 
     qemu_irq irq_stall;
     qemu_irq irq_nonstall;
@@ -296,10 +298,16 @@ static void tegra_gpu_priv_realize(DeviceState *dev, Error **errp)
         .log = tegra_gpu_host_log,
     };
     s->core = tegra_gpu_core_new(&host);
+    if (s->gl) {
+        tegra_gpu_core_init_gl(s->core, s->egl_device);
+    }
 }
 
 static Property tegra_gpu_properties[] = {
     DEFINE_PROP_BOOL("trace-methods", tegra_gpu, trace_methods, false),
+    DEFINE_PROP_BOOL("gl", tegra_gpu, gl, true),
+    /* DRM node of the host GPU to render with, e.g. /dev/dri/renderD128. */
+    DEFINE_PROP_STRING("egl-device", tegra_gpu, egl_device),
     DEFINE_PROP_END_OF_LIST(),
 };
 

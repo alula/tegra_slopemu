@@ -130,6 +130,13 @@ class Launcher:
         if "display_rotate" in cfg:
             self.args += ["-global",
                           f"driver=tegra.dc,property=rotate,value={cfg['display_rotate']}"]
+        gpu = cfg.get("gpu", {})
+        if "gl" in gpu:
+            self.args += ["-global",
+                          f"driver=tegra.gpu,property=gl,value={'on' if gpu['gl'] else 'off'}"]
+        if "egl_device" in gpu:
+            self.args += ["-global",
+                          f"driver=tegra.gpu,property=egl-device,value={gpu['egl_device']}"]
         self.args += ["-chardev", "stdio,id=char0", "-serial", "chardev:char0"]
 
         fuses = cfg.get("fuses", {})

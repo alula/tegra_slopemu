@@ -23,6 +23,24 @@ void Core::submit(const TegraGpuChannelDesc &desc, uint32_t get, uint32_t put)
     channel->submit(desc.gpfifo_base, desc.gpfifo_entries, get, put);
 }
 
+bool Core::init_gl(const std::string &drm_device)
+{
+#ifdef TEGRA_GPU_HAVE_GL
+    std::string error;
+    gl_ = gl::Thread::create(drm_device, error);
+    if (!gl_) {
+        log("gpu: no OpenGL renderer: %s", error.c_str());
+        return false;
+    }
+    log("gpu: renderer %s", gl_->description().c_str());
+    return true;
+#else
+    (void)drm_device;
+    log("gpu: no OpenGL renderer: built without OpenGL");
+    return false;
+#endif
+}
+
 uint64_t Core::timestamp() const
 {
     using namespace std::chrono;
@@ -74,6 +92,11 @@ TegraGpuCore *tegra_gpu_core_new(const TegraGpuHost *host)
 void tegra_gpu_core_free(TegraGpuCore *core)
 {
     delete core;
+}
+
+bool tegra_gpu_core_init_gl(TegraGpuCore *core, const char *drm_device)
+{
+    return core->core.init_gl(drm_device ? drm_device : "");
 }
 
 void tegra_gpu_core_set_trace(TegraGpuCore *core, bool enable)

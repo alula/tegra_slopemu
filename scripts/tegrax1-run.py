@@ -140,7 +140,12 @@ class Launcher:
         if "shader_dump_dir" in gpu:
             self.args += ["-global", "driver=tegra.gpu,property=shader-dump-dir,"
                           f"value={self.path(gpu['shader_dump_dir'])}"]
-        self.args += ["-chardev", "stdio,id=char0", "-serial", "chardev:char0"]
+        # serial0 is UART-A. "vc" shows it as a tab of the graphical display.
+        serial = cfg.get("serial", "vc")
+        if serial == "stdio":
+            self.args += ["-chardev", "stdio,id=char0", "-serial", "chardev:char0"]
+        else:
+            self.args += ["-serial", serial]
 
         fuses = cfg.get("fuses", {})
         if "cache" in fuses:

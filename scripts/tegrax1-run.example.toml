@@ -11,6 +11,8 @@ trace = ["sdhci_error"]
 # gdb = "tcp::1234"
 # wait_for_gdb = true
 # extra_args = ["-d", "guest_errors"]
+# UART-A: "vc" (a tab of the display, default), "stdio", or any -serial value.
+# serial = "stdio"
 
 # Host GPU rendering through headless EGL. egl_device picks a DRM node;
 # by default one is chosen automatically.

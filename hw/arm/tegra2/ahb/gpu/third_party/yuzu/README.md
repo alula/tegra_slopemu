@@ -1,10 +1,11 @@
-# yuzu shader recompiler
+# yuzu shader recompiler and ASTC decoder
 
 The Maxwell shader recompiler from yuzu, used by the GM20B GPU model to
-translate guest shaders to GLSL.
+translate guest shaders to GLSL, and yuzu's ASTC texture decoder.
 
 - Upstream: yuzu, commit 7d9470c2d5f601f50156d2242787a432740068d1 (2024-02-23)
-- License: GPL-2.0-or-later; every file keeps its SPDX header.
+- License: GPL-2.0-or-later, except the ASTC decoder (Apache-2.0); every
+  file keeps its SPDX header.
 
 ## What was copied
 
@@ -12,6 +13,9 @@ From `src/shader_recompiler`: the top-level headers, `frontend/` (IR and
 Maxwell decoder and translator), `ir_opt/` and `backend/glsl/` plus
 `backend/bindings.h`. The SPIR-V and GLASM backends and the precompiled
 headers are left out.
+
+From `src/video_core/textures`: `astc.cpp` and `astc.h`, the ASTC decoder
+(derived from FasTC, Apache-2.0, as noted in its header).
 
 From `src/common`: only the headers the recompiler includes, plus
 `settings` and `logging`, reduced to what it uses.
@@ -36,6 +40,9 @@ The code needs nothing beyond the C++20 standard library.
   logs and continues; `UNREACHABLE` logs and aborts. Adds a `Shader_GLSL`
   log class.
 - `bit_field.h` is little-endian only (`BitFieldBE` removed).
+- The ASTC decoder uses `common/static_vector.h` instead of
+  `boost::container::static_vector`, and decodes on the calling thread
+  instead of yuzu's worker threads.
 - `ObjectPool` now runs the destructors of pooled objects. Upstream only
   destroys the storage union, which leaks whatever the objects own (Phi
   arguments, associated instructions).

@@ -7,6 +7,10 @@
 
 #include "core.h"
 
+#ifdef TEGRA_GPU_HAVE_GL
+#include "gl/renderer.h"
+#endif
+
 #include <chrono>
 #include <cstdio>
 
@@ -21,6 +25,11 @@ void Core::submit(const TegraGpuChannelDesc &desc, uint32_t get, uint32_t put)
         channel = std::make_unique<Channel>(*this, desc.id, desc.pdb, desc.big_page_64k);
     }
     channel->submit(desc.gpfifo_base, desc.gpfifo_entries, get, put);
+#ifdef TEGRA_GPU_HAVE_GL
+    if (renderer_ && renderer_->capturing()) {
+        gl_->run([this] { renderer_->end_capture(); });
+    }
+#endif
 }
 
 bool Core::init_gl(const std::string &drm_device)
@@ -33,12 +42,35 @@ bool Core::init_gl(const std::string &drm_device)
         return false;
     }
     log("gpu: renderer %s", gl_->description().c_str());
+    gl_->run([this] { renderer_ = gl::make_renderer(*this); });
     return true;
 #else
     (void)drm_device;
     log("gpu: no OpenGL renderer: built without OpenGL");
     return false;
 #endif
+}
+
+Core::~Core()
+{
+#ifdef TEGRA_GPU_HAVE_GL
+    if (gl_) {
+        gl_->run([this] { renderer_.reset(); });
+    }
+#endif
+}
+
+bool Core::draw(DrawInput &input)
+{
+#ifdef TEGRA_GPU_HAVE_GL
+    if (gl_ && renderer_) {
+        bool drawn = false;
+        gl_->run([&] { drawn = renderer_->draw(input); });
+        return drawn;
+    }
+#endif
+    (void)input;
+    return false;
 }
 
 uint64_t Core::timestamp() const

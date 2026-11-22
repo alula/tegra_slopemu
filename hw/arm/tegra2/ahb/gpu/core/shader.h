@@ -31,6 +31,7 @@ class GpuMemory;
 constexpr uint32_t kNumHostStages = 5;
 
 struct GraphicsPipeline {
+    uint64_t id = 0; /* unique for the life of the cache */
     std::array<bool, kNumHostStages> present{};
     std::array<std::string, kNumHostStages> glsl;
     std::array<Shader::Info, kNumHostStages> info;
@@ -71,6 +72,7 @@ private:
 
     Core &core_;
     std::string dump_dir_;
+    uint64_t next_id_ = 1;
     std::unordered_map<uint64_t, Entry> cache_;
     Shader::ObjectPool<Shader::IR::Inst> inst_pool_;
     Shader::ObjectPool<Shader::IR::Block> block_pool_;

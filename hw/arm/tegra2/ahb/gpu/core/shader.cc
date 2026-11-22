@@ -425,6 +425,7 @@ bool ShaderCache::translate(Entry &entry, GpuMemory &memory, const EngineRegs &r
     }
 
     auto pipeline = std::make_unique<GraphicsPipeline>();
+    pipeline->id = next_id_++;
     try {
         std::array<Shader::IR::Program, kNumPrograms> programs;
         for (uint32_t i = kProgramVertexB; i < kNumPrograms; i++) {

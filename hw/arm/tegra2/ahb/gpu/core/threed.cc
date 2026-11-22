@@ -16,7 +16,10 @@
 #include "draw.h"
 #include "engine.h"
 #include "i2m.h"
+#include "renderer.h"
 #include "surface.h"
+#include "texture.h"
+#include "video_core/textures/astc.h"
 
 namespace tegra_gpu {
 
@@ -51,6 +54,14 @@ enum : uint32_t {
     kZeta = 0x3f8,
     kClearControl = 0x43e,
     kRtControl = 0x487,
+    kSamplerBinding = 0x48d,
+    kTexSamplerAddress = 0x557,
+    kTexSamplerLimit = 0x559,
+    kTexHeaderAddress = 0x55d,
+    kTexHeaderLimit = 0x55f,
+    kVertexStreamInstanced0 = 0x620,
+    kVertexStream0 = 0x700, /* 4 words each */
+    kVertexStreamLimit0 = 0x7c0, /* 2 words each */
     kZetaSize = 0x48a,
     kZetaEnable = 0x54e,
     kClearSurface = 0x674,
@@ -77,7 +88,10 @@ enum : uint32_t {
 
 class ThreedEngine : public Engine {
 public:
-    explicit ThreedEngine(Channel &channel) : Engine(channel, kClassThreed), i2m_(channel) {}
+    explicit ThreedEngine(Channel &channel) : Engine(channel, kClassThreed), i2m_(channel)
+    {
+        set_defaults();
+    }
 
 protected:
     void on_write(uint32_t method, uint32_t value) override
@@ -147,6 +161,42 @@ protected:
 
 private:
     enum class DrawMode { General, Instance, InlineIndex };
+
+    /*
+     * Registers that NVN expects to have these values without writing them,
+     * as in yuzu's Maxwell3D::InitializeRegisterDefaults.
+     */
+    void set_defaults()
+    {
+        constexpr uint32_t kOne = 0x3f800000; /* 1.0f */
+        constexpr uint32_t kBlendAdd = 1, kBlendOne = 2, kBlendZero = 1;
+        for (uint32_t i = 0; i < 16; i++) {
+            set_default(0x280 + 8 * i + 6, 0x6420); /* viewport swizzle: +X +Y +Z +W */
+            set_default(0x300 + 4 * i + 3, kOne);   /* depth range far */
+        }
+        const uint32_t blend[6] = { kBlendAdd, kBlendOne, kBlendZero, kBlendAdd, kBlendOne,
+                                    kBlendZero };
+        for (uint32_t k = 0; k < 5; k++) {
+            set_default(0x4d0 + k, blend[k]);
+        }
+        set_default(0x4d6, kBlendZero); /* alpha dest */
+        for (uint32_t i = 0; i < 8; i++) {
+            for (uint32_t k = 0; k < 6; k++) {
+                set_default(0x780 + 8 * i + 1 + k, blend[k]);
+            }
+            set_default(0x680 + i, 0x1111); /* color mask RGBA */
+        }
+        for (uint32_t i = 0; i < 32; i++) {
+            set_default(0x458 + i, 1u << 6); /* vertex attributes constant */
+        }
+        set_default(0xdf, 1);    /* rasterize enable */
+        set_default(0x3eb, 1);   /* color target MRT enable */
+        set_default(0x56e, 1);   /* framebuffer sRGB */
+        set_default(0x4c3, 0x207); /* depth test func: always */
+        set_default(0x546, kOne);  /* point size */
+        set_default(0x647, 0x900); /* front face: clockwise */
+        set_default(0x648, 0x405); /* cull face: back */
+    }
 
     /*
      * Draw sequencing as in yuzu's video_core/engines/draw_manager.cpp
@@ -279,6 +329,301 @@ private:
         channel_.trace("3d: draw topology %u first %u count %u instances %u indexed %d",
                        uint32_t(call.topology), call.first, call.count, call.instance_count,
                        call.indexed);
+        execute(call, *pipeline);
+    }
+
+    /* Gather what the draw reads, have the renderer draw, write the targets back. */
+    void execute(const DrawCall &call, const GraphicsPipeline &pipeline)
+    {
+        Core &core = channel_.core();
+        if (!core.has_renderer()) {
+            return;
+        }
+        GpuMemory &memory = channel_.memory();
+        DrawInput in;
+        in.pipeline = &pipeline;
+        in.regs = regs();
+        in.call = call;
+
+        Surface surfaces[kNumRenderTargets];
+        const uint32_t rt_control = reg(kRtControl);
+        for (uint32_t i = 0; i < std::min(rt_control & 0xf, kNumRenderTargets); i++) {
+            const uint32_t base = kRenderTarget0 + ((rt_control >> (4 + 3 * i)) & 7) * 0x10;
+            const uint32_t format = reg(base + kRtFormat);
+            const uint32_t bpp = rt_format_bytes(format);
+            if (!bpp) {
+                continue;
+            }
+            surfaces[i] = make_surface(reg64(base + kRtAddressHigh), reg(base + kRtWidth),
+                                       reg(base + kRtHeight), reg(base + kRtTileMode), bpp);
+            RenderTargetData &t = in.targets[i];
+            t.width = surfaces[i].width;
+            t.height = surfaces[i].height;
+            if (read_linear(memory, surfaces[i], t.pixels)) {
+                t.format = format;
+            } else {
+                channel_.log_unimp("3d: cannot read render target at 0x%llx",
+                                   (unsigned long long)surfaces[i].address);
+            }
+        }
+
+        if (!gather_indices(in) || !gather_vertex_streams(in)) {
+            return;
+        }
+        uint32_t unit = 0;
+        for (uint32_t s = 0; s < kNumHostStages; s++) {
+            if (pipeline.present[s]) {
+                gather_stage(in, s, pipeline.info[s], unit);
+            }
+        }
+
+        if (!core.draw(in)) {
+            return;
+        }
+        for (const StorageBufferData &b : in.storage_buffers) {
+            if (b.written) {
+                memory.write(b.address, b.data.data(), b.data.size());
+            }
+        }
+        for (uint32_t i = 0; i < kNumRenderTargets; i++) {
+            if (in.targets[i].format &&
+                !write_linear(memory, surfaces[i], in.targets[i].pixels)) {
+                channel_.log_unimp("3d: cannot write render target at 0x%llx",
+                                   (unsigned long long)surfaces[i].address);
+            }
+        }
+    }
+
+    bool gather_indices(DrawInput &in)
+    {
+        DrawCall &call = in.call;
+        if (!call.indexed) {
+            return true;
+        }
+        if (!call.inline_indices.empty()) {
+            in.indices.resize(call.inline_indices.size() * 4);
+            std::memcpy(in.indices.data(), call.inline_indices.data(), in.indices.size());
+            call.index_format = kIndexU32;
+            call.count = call.inline_indices.size();
+        } else {
+            const uint32_t size = 1u << std::min(call.index_format, 2u);
+            in.indices.resize(size_t(call.count) * size);
+            if (!channel_.memory().read(call.index_address + uint64_t(call.first) * size,
+                                        in.indices.data(), in.indices.size())) {
+                channel_.log_unimp("3d: cannot read index buffer at 0x%llx",
+                                   (unsigned long long)call.index_address);
+                return false;
+            }
+        }
+        call.first = 0;
+        return true;
+    }
+
+    bool gather_vertex_streams(DrawInput &in)
+    {
+        constexpr uint64_t kMaxStreamSize = 64ull << 20;
+        for (uint32_t j = 0; j < kNumVertexStreams; j++) {
+            const uint32_t config = reg(kVertexStream0 + 4 * j);
+            const uint64_t address = reg64(kVertexStream0 + 4 * j + 1);
+            const uint64_t limit = reg64(kVertexStreamLimit0 + 2 * j);
+            if (!(config & (1u << 12)) || !address || limit < address) {
+                continue;
+            }
+            VertexStreamData &d = in.streams[j];
+            const uint64_t size = std::min(limit - address + 1, kMaxStreamSize);
+            d.data.resize(size);
+            if (!channel_.memory().read(address, d.data.data(), size)) {
+                channel_.log_unimp("3d: cannot read vertex stream at 0x%llx",
+                                   (unsigned long long)address);
+                return false;
+            }
+            d.enabled = true;
+            d.stride = config & 0xfff;
+            d.divisor = reg(kVertexStreamInstanced0 + j) ? reg(kVertexStream0 + 4 * j + 3) : 0;
+        }
+        return true;
+    }
+
+    void gather_stage(DrawInput &in, uint32_t stage, const Shader::Info &info, uint32_t &unit)
+    {
+        for (const auto &desc : info.constant_buffer_descriptors) {
+            for (uint32_t k = 0; k < desc.count; k++) {
+                std::vector<uint8_t> &data = in.uniform_buffers.emplace_back(kUniformBufferSize);
+                const ConstBufferBinding &b = const_buffers_[stage][desc.index + k];
+                const uint32_t size = std::min(b.size, kUniformBufferSize);
+                if (b.address && size) {
+                    channel_.memory().read(b.address, data.data(), size);
+                }
+            }
+        }
+        for (const auto &desc : info.storage_buffers_descriptors) {
+            for (uint32_t k = 0; k < desc.count; k++) {
+                gather_storage_buffer(in, stage, desc.cbuf_index, desc.cbuf_offset + 16 * k,
+                                      desc.is_written);
+            }
+        }
+        if (!info.image_descriptors.empty() || !info.image_buffer_descriptors.empty()) {
+            channel_.log_unimp("3d: images");
+        }
+        for (const auto &desc : info.texture_buffer_descriptors) {
+            channel_.log_unimp("3d: texture buffers");
+            for (uint32_t k = 0; k < desc.count; k++) {
+                in.textures.emplace_back().unit = unit++;
+            }
+        }
+        for (const auto &desc : info.texture_descriptors) {
+            for (uint32_t k = 0; k < desc.count; k++) {
+                TextureData &t = in.textures.emplace_back();
+                t.unit = unit++;
+                gather_texture(stage, desc, k, t);
+            }
+        }
+    }
+
+    /*
+     * As yuzu's BufferCache::StorageBufferBinding: the constant buffer holds
+     * the address, and in NVN's driver buffer (0) the size after it. The
+     * shader addresses the buffer from the address aligned down as the
+     * recompiler's min_ssbo_alignment.
+     */
+    void gather_storage_buffer(DrawInput &in, uint32_t stage, uint32_t cbuf_index,
+                               uint32_t cbuf_offset, bool written)
+    {
+        constexpr uint32_t kDefaultSize = 0x10000;
+        constexpr uint64_t kAlignment = 256;
+        StorageBufferData &b = in.storage_buffers.emplace_back();
+        const uint64_t address = read_cbuf_word(stage, cbuf_index, cbuf_offset) |
+                                 uint64_t(read_cbuf_word(stage, cbuf_index, cbuf_offset + 4)) << 32;
+        uint32_t size = cbuf_index == 0 ? read_cbuf_word(stage, cbuf_index, cbuf_offset + 8) : 0;
+        if (!size) {
+            size = kDefaultSize;
+        }
+        b.address = address & ~(kAlignment - 1);
+        b.written = written;
+        b.data.resize(address - b.address + size);
+        if (!address || !channel_.memory().read(b.address, b.data.data(), b.data.size())) {
+            channel_.log_unimp("3d: cannot read storage buffer at 0x%llx",
+                               (unsigned long long)address);
+            b.written = false;
+        }
+    }
+
+    uint32_t read_cbuf_word(uint32_t stage, uint32_t index, uint32_t offset)
+    {
+        uint32_t value = 0;
+        if (index >= kNumConstBuffers) {
+            return 0;
+        }
+        const ConstBufferBinding &b = const_buffers_[stage][index];
+        if (offset + 4 <= b.size) {
+            channel_.memory().read32(b.address + offset, value);
+        }
+        return value;
+    }
+
+    void gather_texture(uint32_t stage, const Shader::TextureDescriptor &desc, uint32_t k,
+                        TextureData &t)
+    {
+        /* The handle, as yuzu's GraphicsPipeline::ConfigureImpl reads it. */
+        const uint32_t index_offset = k << desc.size_shift;
+        uint32_t raw = read_cbuf_word(stage, desc.cbuf_index, desc.cbuf_offset + index_offset);
+        if (desc.has_secondary) {
+            raw = (raw << desc.shift_left) |
+                  (read_cbuf_word(stage, desc.secondary_cbuf_index,
+                                  desc.secondary_cbuf_offset + index_offset)
+                   << desc.secondary_shift_left);
+        }
+        const bool via_header = reg(kSamplerBinding) & 1;
+        const uint32_t tic_index = via_header ? raw : raw & 0xfffff;
+        const uint32_t tsc_index = via_header ? raw : raw >> 20;
+        if (tic_index > reg(kTexHeaderLimit) || tsc_index > reg(kTexSamplerLimit) ||
+            !channel_.memory().read(reg64(kTexHeaderAddress) + tic_index * 32ull, t.tic.raw,
+                                    32) ||
+            !channel_.memory().read(reg64(kTexSamplerAddress) + tsc_index * 32ull, t.tsc, 32)) {
+            channel_.log_unimp("3d: cannot read texture descriptor 0x%x", raw);
+            return;
+        }
+        const bool array = desc.type == Shader::TextureType::ColorArray2D;
+        if ((desc.type != Shader::TextureType::Color2D &&
+             desc.type != Shader::TextureType::Color2DRect && !array) || desc.is_depth) {
+            channel_.log_unimp("3d: texture type %u%s", uint32_t(desc.type),
+                               desc.is_depth ? " (depth)" : "");
+            return;
+        }
+        const auto format = texture_format(t.tic);
+        if (!format) {
+            channel_.log_unimp("3d: texture format 0x%x, type %u", t.tic.format(),
+                               t.tic.r_type());
+            return;
+        }
+        if (!t.tic.pitch_linear() && t.tic.tile_width_spacing()) {
+            channel_.log_unimp("3d: texture tile width spacing");
+        }
+        t.format = *format;
+        t.array = array;
+        t.layers = array ? t.tic.depth() : 1;
+
+        Surface s;
+        s.address = t.tic.address();
+        s.bytes_per_pixel = format->block_bytes;
+        s.width = (t.tic.width() + format->block_width - 1) / format->block_width;
+        s.height = (t.tic.height() + format->block_height - 1) / format->block_height;
+        uint64_t layer_stride = 0;
+        if (t.tic.pitch_linear()) {
+            s.pitch_linear = true;
+            s.pitch = t.tic.pitch();
+            t.layers = 1;
+        } else {
+            s.block_height_log2 = texture_level_block_height(t.tic, *format, 0);
+            layer_stride = texture_layer_stride(t.tic, *format);
+        }
+
+        std::vector<SurfaceWindow> windows(t.layers);
+        uint64_t key = hash64(t.tic.raw, sizeof(t.tic.raw));
+        for (uint32_t layer = 0; layer < t.layers; layer++) {
+            Surface ls = s;
+            ls.address += layer * layer_stride;
+            if (!windows[layer].load(channel_.memory(), ls, s.width * s.bytes_per_pixel, 0,
+                                     s.height)) {
+                channel_.log_unimp("3d: cannot read texture at 0x%llx",
+                                   (unsigned long long)ls.address);
+                return;
+            }
+            key = hash64(windows[layer].raw().data(), windows[layer].raw().size(), key);
+        }
+        t.key = key ? key : 1;
+        if (channel_.core().has_texture(t.key)) {
+            return;
+        }
+        std::vector<uint8_t> layer_data;
+        for (SurfaceWindow &window : windows) {
+            window_to_linear(window, layer_data);
+            if (format->astc) {
+                const size_t offset = t.data.size();
+                t.data.resize(offset + size_t(t.tic.width()) * t.tic.height() * 4);
+                Tegra::Texture::ASTC::Decompress(
+                    layer_data, t.tic.width(), t.tic.height(), 1, format->block_width,
+                    format->block_height, std::span(t.data).subspan(offset));
+            } else {
+                t.data.insert(t.data.end(), layer_data.begin(), layer_data.end());
+            }
+        }
+    }
+
+    static uint64_t hash64(const void *data, size_t len, uint64_t hash = 0x9e3779b97f4a7c15ull)
+    {
+        const uint8_t *p = static_cast<const uint8_t *>(data);
+        size_t i = 0;
+        for (; i + 8 <= len; i += 8) {
+            uint64_t w;
+            std::memcpy(&w, p + i, 8);
+            hash = (hash ^ w) * 0xff51afd7ed558ccdull;
+            hash ^= hash >> 32;
+        }
+        for (; i < len; i++) {
+            hash = (hash ^ p[i]) * 0x100000001b3ull;
+        }
+        return hash;
     }
 
     /* Write into the constant buffer being updated and advance the offset. */

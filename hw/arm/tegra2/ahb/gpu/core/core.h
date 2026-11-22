@@ -16,6 +16,7 @@
 
 #include "channel.h"
 #include "gpu_core.h"
+#include "renderer.h"
 #include "shader.h"
 
 #ifdef TEGRA_GPU_HAVE_GL
@@ -27,8 +28,14 @@ namespace tegra_gpu {
 class Core {
 public:
     explicit Core(const TegraGpuHost &host) : host_(host), shaders_(*this) {}
+    ~Core();
 
     bool init_gl(const std::string &drm_device);
+    /* Whether draws can be executed. */
+    bool has_renderer() const { return renderer_ != nullptr; }
+    /* Execute a draw on the renderer's thread; false if nothing was drawn. */
+    bool draw(DrawInput &input);
+    bool has_texture(uint64_t key) const { return renderer_ && renderer_->has_texture(key); }
     ShaderCache &shaders() { return shaders_; }
 
     const TegraGpuHost &host() const { return host_; }
@@ -54,6 +61,7 @@ private:
 #ifdef TEGRA_GPU_HAVE_GL
     std::unique_ptr<gl::Thread> gl_;
 #endif
+    std::unique_ptr<Renderer> renderer_;
 };
 
 } // namespace tegra_gpu

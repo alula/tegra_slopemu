@@ -1,0 +1,874 @@
+/*
+ * Tegra X1 GM20B GPU core: OpenGL renderer.
+ *
+ * State translation follows yuzu's video_core/renderer_opengl
+ * (gl_rasterizer.cpp, maxwell_to_gl.h; Copyright 2018 yuzu Emulator
+ * Project, GPL-2.0-or-later).
+ *
+ * This work is licensed under the terms of the GNU GPL, version 2 or
+ * later.  See the COPYING file in the top-level directory.
+ */
+
+#include "renderer.h"
+
+#include <cinttypes>
+#include <algorithm>
+#include <cstring>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <unordered_map>
+
+#include <dlfcn.h>
+#include <epoxy/gl.h>
+
+#include "../core.h"
+
+namespace tegra_gpu::gl {
+
+namespace {
+
+/* Word offsets of 3D engine registers. */
+enum : uint32_t {
+    kRenderTarget0 = 0x200,
+    kViewportTransform0 = 0x280, /* 8 words each */
+    kDepthMode = 0x35f,
+    kRasterizeEnable = 0xdf,
+    kScissor0 = 0x380, /* 4 words each */
+    kSurfaceClip = 0x3fd,
+    kColorMaskCommon = 0x3e4,
+    kVertexAttribFormat0 = 0x458,
+    kDepthTestEnable = 0x4b3,
+    kBlendPerTargetEnabled = 0x4b9,
+    kBlendColor = 0x4c7,
+    kBlend = 0x4cf,
+    kBlendEnable0 = 0x4d8,
+    kWindowOrigin = 0x4eb,
+    kZetaEnable = 0x54e,
+    kFramebufferSrgb = 0x56e,
+    kPrimitiveRestartEnable = 0x591,
+    kPrimitiveRestartIndex = 0x592,
+    kVertexStreamInstanced0 = 0x620,
+    kCullEnable = 0x646,
+    kFrontFace = 0x647,
+    kCullFace = 0x648,
+    kViewportScaleOffsetEnabled = 0x64b,
+    kColorMask0 = 0x680,
+    kVertexStream0 = 0x700, /* 4 words each */
+    kBlendPerTarget0 = 0x780, /* 8 words each */
+};
+
+float reg_float(const EngineRegs &regs, uint32_t method)
+{
+    float f;
+    std::memcpy(&f, &regs[method], sizeof(f));
+    return f;
+}
+
+struct GlFormat {
+    GLenum internal;
+    GLenum format;
+    GLenum type;
+};
+
+std::optional<GlFormat> render_target_format(uint32_t format)
+{
+    switch (format) {
+    case 0xc0: return GlFormat{ GL_RGBA32F, GL_RGBA, GL_FLOAT };
+    case 0xc2: return GlFormat{ GL_RGBA32UI, GL_RGBA_INTEGER, GL_UNSIGNED_INT };
+    case 0xc6: return GlFormat{ GL_RGBA16, GL_RGBA, GL_UNSIGNED_SHORT };
+    case 0xca: return GlFormat{ GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT };
+    case 0xcb: return GlFormat{ GL_RG32F, GL_RG, GL_FLOAT };
+    case 0xcf: return GlFormat{ GL_RGBA8, GL_BGRA, GL_UNSIGNED_BYTE };
+    case 0xd0: return GlFormat{ GL_SRGB8_ALPHA8, GL_BGRA, GL_UNSIGNED_BYTE };
+    case 0xd1: return GlFormat{ GL_RGB10_A2, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV };
+    case 0xd5: return GlFormat{ GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE };
+    case 0xd6: return GlFormat{ GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE };
+    case 0xd7: return GlFormat{ GL_RGBA8_SNORM, GL_RGBA, GL_BYTE };
+    case 0xd9: return GlFormat{ GL_RGBA8UI, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE };
+    case 0xda: return GlFormat{ GL_RG16, GL_RG, GL_UNSIGNED_SHORT };
+    case 0xde: return GlFormat{ GL_RG16F, GL_RG, GL_HALF_FLOAT };
+    case 0xe0: return GlFormat{ GL_R11F_G11F_B10F, GL_RGB, GL_UNSIGNED_INT_10F_11F_11F_REV };
+    case 0xe4: return GlFormat{ GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT };
+    case 0xe5: return GlFormat{ GL_R32F, GL_RED, GL_FLOAT };
+    case 0xe8: return GlFormat{ GL_RGB565, GL_RGB, GL_UNSIGNED_SHORT_5_6_5 };
+    case 0xea: return GlFormat{ GL_RG8, GL_RG, GL_UNSIGNED_BYTE };
+    case 0xee: return GlFormat{ GL_R16, GL_RED, GL_UNSIGNED_SHORT };
+    case 0xf2: return GlFormat{ GL_R16F, GL_RED, GL_HALF_FLOAT };
+    case 0xf3: return GlFormat{ GL_R8, GL_RED, GL_UNSIGNED_BYTE };
+    default: return std::nullopt;
+    }
+}
+
+GlFormat texture_gl_format(HostFormat f)
+{
+    using H = HostFormat;
+    switch (f) {
+    case H::RGBA8: return { GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE };
+    case H::RGBA8_SRGB: return { GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE };
+    case H::RGBA8_SNORM: return { GL_RGBA8_SNORM, GL_RGBA, GL_BYTE };
+    case H::RGBA8UI: return { GL_RGBA8UI, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE };
+    case H::B5G6R5: return { GL_RGB565, GL_RGB, GL_UNSIGNED_SHORT_5_6_5_REV };
+    case H::A1B5G5R5: return { GL_RGB5_A1, GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV };
+    case H::A5B5G5R1: return { GL_RGB5_A1, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1 };
+    case H::A4B4G4R4: return { GL_RGBA4, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4_REV };
+    case H::RGB10A2: return { GL_RGB10_A2, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV };
+    case H::R8: return { GL_R8, GL_RED, GL_UNSIGNED_BYTE };
+    case H::R8_SNORM: return { GL_R8_SNORM, GL_RED, GL_BYTE };
+    case H::R8UI: return { GL_R8UI, GL_RED_INTEGER, GL_UNSIGNED_BYTE };
+    case H::RG8: return { GL_RG8, GL_RG, GL_UNSIGNED_BYTE };
+    case H::RG8_SNORM: return { GL_RG8_SNORM, GL_RG, GL_BYTE };
+    case H::RGBA16F: return { GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT };
+    case H::RGBA16: return { GL_RGBA16, GL_RGBA, GL_UNSIGNED_SHORT };
+    case H::R16F: return { GL_R16F, GL_RED, GL_HALF_FLOAT };
+    case H::R16: return { GL_R16, GL_RED, GL_UNSIGNED_SHORT };
+    case H::RG16F: return { GL_RG16F, GL_RG, GL_HALF_FLOAT };
+    case H::RG16: return { GL_RG16, GL_RG, GL_UNSIGNED_SHORT };
+    case H::R11G11B10F: return { GL_R11F_G11F_B10F, GL_RGB, GL_UNSIGNED_INT_10F_11F_11F_REV };
+    case H::RGB9E5: return { GL_RGB9_E5, GL_RGB, GL_UNSIGNED_INT_5_9_9_9_REV };
+    case H::RGBA32F: return { GL_RGBA32F, GL_RGBA, GL_FLOAT };
+    case H::RGBA32UI: return { GL_RGBA32UI, GL_RGBA_INTEGER, GL_UNSIGNED_INT };
+    case H::R32F: return { GL_R32F, GL_RED, GL_FLOAT };
+    case H::R32UI: return { GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT };
+    case H::BC1: return { GL_COMPRESSED_RGBA_S3TC_DXT1_EXT, 0, 0 };
+    case H::BC1_SRGB: return { GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT, 0, 0 };
+    case H::BC2: return { GL_COMPRESSED_RGBA_S3TC_DXT3_EXT, 0, 0 };
+    case H::BC2_SRGB: return { GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT, 0, 0 };
+    case H::BC3: return { GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 0, 0 };
+    case H::BC3_SRGB: return { GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT, 0, 0 };
+    case H::BC4: return { GL_COMPRESSED_RED_RGTC1, 0, 0 };
+    case H::BC4_SNORM: return { GL_COMPRESSED_SIGNED_RED_RGTC1, 0, 0 };
+    case H::BC5: return { GL_COMPRESSED_RG_RGTC2, 0, 0 };
+    case H::BC5_SNORM: return { GL_COMPRESSED_SIGNED_RG_RGTC2, 0, 0 };
+    case H::BC6H_UF16: return { GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT, 0, 0 };
+    case H::BC7: return { GL_COMPRESSED_RGBA_BPTC_UNORM, 0, 0 };
+    case H::BC7_SRGB: return { GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM, 0, 0 };
+    }
+    return { GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE };
+}
+
+GLint swizzle_source(uint32_t source)
+{
+    switch (source) {
+    case 0: return GL_ZERO;
+    case 2: return GL_RED;
+    case 3: return GL_GREEN;
+    case 4: return GL_BLUE;
+    case 5: return GL_ALPHA;
+    default: return GL_ONE;
+    }
+}
+
+GLint wrap_mode(uint32_t mode)
+{
+    switch (mode) {
+    case 0: return GL_REPEAT;
+    case 1: return GL_MIRRORED_REPEAT;
+    case 3: case 6: return GL_CLAMP_TO_BORDER;
+    case 5: case 7: return GL_MIRROR_CLAMP_TO_EDGE;
+    default: return GL_CLAMP_TO_EDGE;
+    }
+}
+
+GLenum primitive_mode(Topology topology)
+{
+    switch (topology) {
+    case Topology::Points: return GL_POINTS;
+    case Topology::Lines: return GL_LINES;
+    case Topology::LineLoop: return GL_LINE_LOOP;
+    case Topology::LineStrip: return GL_LINE_STRIP;
+    case Topology::Triangles: return GL_TRIANGLES;
+    case Topology::TriangleStrip: return GL_TRIANGLE_STRIP;
+    case Topology::TriangleFan: return GL_TRIANGLE_FAN;
+    case Topology::QuadStrip: return GL_TRIANGLE_STRIP;
+    case Topology::Polygon: return GL_TRIANGLE_FAN;
+    case Topology::LinesAdjacency: return GL_LINES_ADJACENCY;
+    case Topology::LineStripAdjacency: return GL_LINE_STRIP_ADJACENCY;
+    case Topology::TrianglesAdjacency: return GL_TRIANGLES_ADJACENCY;
+    case Topology::TriangleStripAdjacency: return GL_TRIANGLE_STRIP_ADJACENCY;
+    case Topology::Patches: return GL_PATCHES;
+    default: return GL_NONE;
+    }
+}
+
+GLenum blend_equation(uint32_t eq)
+{
+    switch (eq) {
+    case 2: case 0x800a: return GL_FUNC_SUBTRACT;
+    case 3: case 0x800b: return GL_FUNC_REVERSE_SUBTRACT;
+    case 4: case 0x8007: return GL_MIN;
+    case 5: case 0x8008: return GL_MAX;
+    default: return GL_FUNC_ADD;
+    }
+}
+
+GLenum blend_factor(uint32_t f)
+{
+    switch (f) {
+    case 0x1: case 0x4000: return GL_ZERO;
+    case 0x2: case 0x4001: return GL_ONE;
+    case 0x3: case 0x4300: return GL_SRC_COLOR;
+    case 0x4: case 0x4301: return GL_ONE_MINUS_SRC_COLOR;
+    case 0x5: case 0x4302: return GL_SRC_ALPHA;
+    case 0x6: case 0x4303: return GL_ONE_MINUS_SRC_ALPHA;
+    case 0x7: case 0x4304: return GL_DST_ALPHA;
+    case 0x8: case 0x4305: return GL_ONE_MINUS_DST_ALPHA;
+    case 0x9: case 0x4306: return GL_DST_COLOR;
+    case 0xa: case 0x4307: return GL_ONE_MINUS_DST_COLOR;
+    case 0xb: case 0x4308: return GL_SRC_ALPHA_SATURATE;
+    case 0xe: case 0xc001: return GL_CONSTANT_COLOR;
+    case 0xf: case 0xc002: return GL_ONE_MINUS_CONSTANT_COLOR;
+    case 0xc003: return GL_CONSTANT_ALPHA;
+    case 0xc004: return GL_ONE_MINUS_CONSTANT_ALPHA;
+    case 0x10: case 0xc900: return GL_SRC1_COLOR;
+    case 0x11: case 0xc901: return GL_ONE_MINUS_SRC1_COLOR;
+    case 0x12: case 0xc902: return GL_SRC1_ALPHA;
+    case 0x13: case 0xc903: return GL_ONE_MINUS_SRC1_ALPHA;
+    default: return GL_ONE;
+    }
+}
+
+/* A vertex attribute format: components, GL type, normalized, integer. */
+struct AttribFormat {
+    GLint size;
+    GLenum type;
+    bool normalized;
+    bool integer;
+};
+
+std::optional<AttribFormat> attrib_format(uint32_t format)
+{
+    const uint32_t size = (format >> 21) & 0x3f;
+    const uint32_t type = (format >> 27) & 7;
+    const bool bgra = format >> 31;
+    const bool is_signed = type == 1 || type == 3 || type == 6;
+    const bool is_float = type == 7;
+
+    AttribFormat f{};
+    f.normalized = type == 1 || type == 2;
+    f.integer = type == 3 || type == 4;
+    switch (size) {
+    case 0x01: case 0x02: case 0x04: case 0x12: /* 32-bit components */
+        f.size = size == 0x01 ? 4 : size == 0x02 ? 3 : size == 0x04 ? 2 : 1;
+        f.type = is_float ? GL_FLOAT : is_signed ? GL_INT : GL_UNSIGNED_INT;
+        break;
+    case 0x03: case 0x05: case 0x0f: case 0x1b: /* 16-bit */
+        f.size = size == 0x03 ? 4 : size == 0x05 ? 3 : size == 0x0f ? 2 : 1;
+        f.type = is_float ? GL_HALF_FLOAT : is_signed ? GL_SHORT : GL_UNSIGNED_SHORT;
+        break;
+    case 0x0a: case 0x13: case 0x18: case 0x1d: case 0x33: case 0x34: /* 8-bit */
+        f.size = (size == 0x0a || size == 0x33) ? 4 : size == 0x13 ? 3 : size == 0x18 ? 2 : 1;
+        f.type = is_signed ? GL_BYTE : GL_UNSIGNED_BYTE;
+        break;
+    case 0x30:
+        f.size = 4;
+        f.type = is_signed ? GL_INT_2_10_10_10_REV : GL_UNSIGNED_INT_2_10_10_10_REV;
+        break;
+    case 0x31:
+        f.size = 3;
+        f.type = GL_UNSIGNED_INT_10F_11F_11F_REV;
+        break;
+    default:
+        return std::nullopt;
+    }
+    if (bgra && f.size == 4 && f.type == GL_UNSIGNED_BYTE && !f.integer) {
+        f.size = GL_BGRA;
+        f.normalized = true;
+    }
+    return f;
+}
+
+/*
+ * RenderDoc's in-app API (renderdoc_app.h, MIT), when librenderdoc.so is
+ * preloaded. Nothing is presented, so each GPFIFO submission that draws is
+ * captured as a frame.
+ */
+class RenderDoc {
+public:
+    static std::unique_ptr<RenderDoc> load()
+    {
+        void *lib = dlopen("librenderdoc.so", RTLD_NOW | RTLD_NOLOAD);
+        if (!lib) {
+            return nullptr;
+        }
+        using GetApi = int (*)(int version, void **api);
+        auto get_api = reinterpret_cast<GetApi>(dlsym(lib, "RENDERDOC_GetAPI"));
+        void **api = nullptr;
+        if (!get_api || !get_api(kVersion_1_1_2, reinterpret_cast<void **>(&api)) || !api) {
+            return nullptr;
+        }
+        return std::unique_ptr<RenderDoc>(new RenderDoc(api));
+    }
+
+    bool capturing() const { return capturing_; }
+
+    void start()
+    {
+        if (!capturing_ && captures_left_ > 0) {
+            reinterpret_cast<void (*)(void *, void *)>(api_[kStartFrameCapture])(nullptr,
+                                                                                 nullptr);
+            capturing_ = true;
+            captures_left_--;
+        }
+    }
+
+    void end()
+    {
+        if (capturing_) {
+            reinterpret_cast<uint32_t (*)(void *, void *)>(api_[kEndFrameCapture])(nullptr,
+                                                                                  nullptr);
+            capturing_ = false;
+        }
+    }
+
+private:
+    /* Indices of the entry points in RENDERDOC_API_1_1_2. */
+    enum { kVersion_1_1_2 = 10102, kStartFrameCapture = 19, kEndFrameCapture = 21 };
+
+    explicit RenderDoc(void **api) : api_(api) {}
+
+    void **api_;
+    bool capturing_ = false;
+    int captures_left_ = 30;
+};
+
+class GlRenderer final : public Renderer {
+public:
+    explicit GlRenderer(Core &core) : core_(core)
+    {
+        glCreateVertexArrays(1, &vao_);
+        glCreateFramebuffers(1, &fbo_);
+        glCreateBuffers(1, &index_buffer_);
+        glCreateBuffers(kNumVertexStreams, stream_buffers_);
+        glCreateTextures(GL_TEXTURE_2D, kNumRenderTargets, target_textures_);
+        glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &max_attribs_);
+        glGetIntegerv(GL_MAX_VERTEX_ATTRIB_BINDINGS, &max_bindings_);
+        max_attribs_ = std::min<GLint>(max_attribs_, 32);
+        max_bindings_ = std::min<GLint>(max_bindings_, kNumVertexStreams);
+        renderdoc_ = RenderDoc::load();
+        if (renderdoc_) {
+            core_.log("gpu: gl: RenderDoc loaded, capturing GPFIFO submissions that draw");
+        }
+    }
+
+    ~GlRenderer() override
+    {
+        for (auto &[id, program] : programs_) {
+            glDeleteProgram(program);
+        }
+        for (auto &[key, tex] : textures_) {
+            glDeleteTextures(1, &tex);
+        }
+        for (auto &[key, sampler] : samplers_) {
+            glDeleteSamplers(1, &sampler);
+        }
+        glDeleteTextures(kNumRenderTargets, target_textures_);
+        glDeleteBuffers(ubos_.size(), ubos_.data());
+        glDeleteBuffers(ssbos_.size(), ssbos_.data());
+        glDeleteBuffers(kNumVertexStreams, stream_buffers_);
+        glDeleteBuffers(1, &index_buffer_);
+        glDeleteFramebuffers(1, &fbo_);
+        glDeleteVertexArrays(1, &vao_);
+    }
+
+    bool draw(DrawInput &in) override
+    {
+        const GLenum mode = primitive_mode(in.call.topology);
+        if (mode == GL_NONE) {
+            core_.log_once("gpu: gl: unimplemented: topology %u", uint32_t(in.call.topology));
+            return false;
+        }
+        const GLuint program = get_program(*in.pipeline);
+        if (!program || !bind_targets(in)) {
+            return false;
+        }
+        if (renderdoc_) {
+            renderdoc_->start();
+        }
+        glUseProgram(program);
+        set_state(in.regs, in.targets[0].height);
+        bind_vertex_input(in);
+        for (size_t i = 0; i < in.uniform_buffers.size(); i++) {
+            if (i == ubos_.size()) {
+                ubos_.push_back(0);
+                glCreateBuffers(1, &ubos_.back());
+            }
+            glNamedBufferData(ubos_[i], kUniformBufferSize, in.uniform_buffers[i].data(),
+                              GL_STREAM_DRAW);
+            glBindBufferBase(GL_UNIFORM_BUFFER, i, ubos_[i]);
+        }
+
+        bind_textures(in);
+        for (size_t i = 0; i < in.storage_buffers.size(); i++) {
+            if (i == ssbos_.size()) {
+                ssbos_.push_back(0);
+                glCreateBuffers(1, &ssbos_.back());
+            }
+            const StorageBufferData &b = in.storage_buffers[i];
+            glNamedBufferData(ssbos_[i], b.data.size(), b.data.data(), GL_STREAM_DRAW);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, ssbos_[i]);
+        }
+
+        const DrawCall &call = in.call;
+        if (call.indexed) {
+            static const GLenum kTypes[] = { GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT,
+                                             GL_UNSIGNED_INT };
+            glNamedBufferData(index_buffer_, in.indices.size(), in.indices.data(),
+                              GL_STREAM_DRAW);
+            glVertexArrayElementBuffer(vao_, index_buffer_);
+            glDrawElementsInstancedBaseVertexBaseInstance(
+                mode, call.count, kTypes[std::min(call.index_format, 2u)], nullptr,
+                call.instance_count, call.base_vertex, call.base_instance);
+        } else {
+            glDrawArraysInstancedBaseInstance(mode, call.first, call.count, call.instance_count,
+                                              call.base_instance);
+        }
+
+        for (uint32_t i = 0; i < kNumRenderTargets; i++) {
+            RenderTargetData &t = in.targets[i];
+            if (t.format) {
+                const GlFormat f = *render_target_format(t.format);
+                glGetTextureImage(target_textures_[i], 0, f.format, f.type, t.pixels.size(),
+                                  t.pixels.data());
+            }
+        }
+        for (size_t i = 0; i < in.storage_buffers.size(); i++) {
+            StorageBufferData &b = in.storage_buffers[i];
+            if (b.written) {
+                glGetNamedBufferSubData(ssbos_[i], 0, b.data.size(), b.data.data());
+            }
+        }
+        const GLenum error = glGetError();
+        if (error != GL_NO_ERROR) {
+            core_.log_once("gpu: gl: error 0x%x after a draw", error);
+        }
+        evict_textures(in);
+        return true;
+    }
+
+    bool has_texture(uint64_t key) const override { return textures_.count(key); }
+
+    bool capturing() const override { return renderdoc_ && renderdoc_->capturing(); }
+    void end_capture() override
+    {
+        if (renderdoc_) {
+            renderdoc_->end();
+        }
+    }
+
+private:
+    GLuint get_program(const GraphicsPipeline &pipeline)
+    {
+        auto it = programs_.find(pipeline.id);
+        if (it != programs_.end()) {
+            return it->second;
+        }
+        static const GLenum kStages[kNumHostStages] = {
+            GL_VERTEX_SHADER, GL_TESS_CONTROL_SHADER, GL_TESS_EVALUATION_SHADER,
+            GL_GEOMETRY_SHADER, GL_FRAGMENT_SHADER,
+        };
+        GLuint program = glCreateProgram();
+        GLuint shaders[kNumHostStages] = {};
+        bool ok = true;
+        for (uint32_t s = 0; s < kNumHostStages && ok; s++) {
+            if (!pipeline.present[s]) {
+                continue;
+            }
+            if (pipeline.info[s].uses_render_area) {
+                core_.log_once("gpu: gl: unimplemented: render area uniform");
+            }
+            shaders[s] = glCreateShader(kStages[s]);
+            const char *src = pipeline.glsl[s].c_str();
+            glShaderSource(shaders[s], 1, &src, nullptr);
+            glCompileShader(shaders[s]);
+            GLint status;
+            glGetShaderiv(shaders[s], GL_COMPILE_STATUS, &status);
+            if (!status) {
+                log_info(pipeline.id, "compile", shaders[s], false);
+                ok = false;
+            }
+            glAttachShader(program, shaders[s]);
+        }
+        if (ok) {
+            glLinkProgram(program);
+            GLint status;
+            glGetProgramiv(program, GL_LINK_STATUS, &status);
+            if (!status) {
+                log_info(pipeline.id, "link", program, true);
+                ok = false;
+            }
+        }
+        for (GLuint shader : shaders) {
+            if (shader) {
+                glDeleteShader(shader);
+            }
+        }
+        if (!ok) {
+            glDeleteProgram(program);
+            program = 0;
+        }
+        programs_[pipeline.id] = program;
+        return program;
+    }
+
+    void log_info(uint64_t id, const char *what, GLuint object, bool is_program)
+    {
+        char log[512] = "";
+        if (is_program) {
+            glGetProgramInfoLog(object, sizeof(log), nullptr, log);
+        } else {
+            glGetShaderInfoLog(object, sizeof(log), nullptr, log);
+        }
+        core_.log_once("gpu: gl: pipeline %" PRIu64 " failed to %s: %s", id, what, log);
+    }
+
+    bool bind_targets(DrawInput &in)
+    {
+        GLenum buffers[kNumRenderTargets];
+        bool any = false;
+        for (uint32_t i = 0; i < kNumRenderTargets; i++) {
+            RenderTargetData &t = in.targets[i];
+            buffers[i] = GL_NONE;
+            if (!t.format) {
+                glNamedFramebufferTexture(fbo_, GL_COLOR_ATTACHMENT0 + i, 0, 0);
+                continue;
+            }
+            const auto f = render_target_format(t.format);
+            if (!f) {
+                core_.log_once("gpu: gl: unimplemented: render target format 0x%x", t.format);
+                t.format = 0;
+                glNamedFramebufferTexture(fbo_, GL_COLOR_ATTACHMENT0 + i, 0, 0);
+                continue;
+            }
+            Target &cached = targets_[i];
+            if (cached.format != t.format || cached.width != t.width ||
+                cached.height != t.height) {
+                /* Immutable storage cannot be resized, so replace the texture. */
+                glDeleteTextures(1, &target_textures_[i]);
+                glCreateTextures(GL_TEXTURE_2D, 1, &target_textures_[i]);
+                glTextureStorage2D(target_textures_[i], 1, f->internal, t.width, t.height);
+                cached = { t.format, t.width, t.height };
+            }
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glTextureSubImage2D(target_textures_[i], 0, 0, 0, t.width, t.height, f->format,
+                                f->type, t.pixels.data());
+            glNamedFramebufferTexture(fbo_, GL_COLOR_ATTACHMENT0 + i, target_textures_[i], 0);
+            buffers[i] = GL_COLOR_ATTACHMENT0 + i;
+            any = true;
+        }
+        if (!any) {
+            return false;
+        }
+        glNamedFramebufferDrawBuffers(fbo_, kNumRenderTargets, buffers);
+        const GLenum status = glCheckNamedFramebufferStatus(fbo_, GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            core_.log_once("gpu: gl: framebuffer incomplete: 0x%x", status);
+            return false;
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo_);
+        return true;
+    }
+
+    void set_state(const EngineRegs &r, uint32_t target_height)
+    {
+        if (r[kRasterizeEnable]) {
+            glDisable(GL_RASTERIZER_DISCARD);
+        } else {
+            glEnable(GL_RASTERIZER_DISCARD);
+        }
+
+        /* Viewport and clip control, as yuzu's SyncViewport. */
+        const uint32_t vt = kViewportTransform0;
+        const float scale_y = reg_float(r, vt + 1);
+        const bool lower_left = r[kWindowOrigin] & 1;
+        bool flip_y = scale_y < 0.0f;
+        if (lower_left) {
+            flip_y = !flip_y;
+        }
+        const bool zero_to_one = r[kDepthMode] == 1;
+        glClipControl(flip_y ? GL_UPPER_LEFT : GL_LOWER_LEFT,
+                      zero_to_one ? GL_ZERO_TO_ONE : GL_NEGATIVE_ONE_TO_ONE);
+
+        GLenum front = r[kFrontFace] == GL_CW ? GL_CW : GL_CCW;
+        bool flip_faces = true;
+        if (r[kWindowOrigin] & (1u << 4)) {
+            flip_faces = !flip_faces;
+        }
+        if (scale_y < 0.0f) {
+            flip_faces = !flip_faces;
+        }
+        if (flip_faces) {
+            front = front == GL_CW ? GL_CCW : GL_CW;
+        }
+        glFrontFace(front);
+        if (r[kCullEnable]) {
+            glEnable(GL_CULL_FACE);
+            glCullFace(r[kCullFace]);
+        } else {
+            glDisable(GL_CULL_FACE);
+        }
+
+        if (r[kViewportScaleOffsetEnabled]) {
+            const float scale_x = reg_float(r, vt);
+            float x = reg_float(r, vt + 3) - scale_x;
+            float y = reg_float(r, vt + 4) - scale_y;
+            float width = scale_x * 2.0f;
+            float height = scale_y * 2.0f;
+            if (height < 0) {
+                y += height;
+                height = -height;
+            }
+            glViewportIndexedf(0, x, y, width != 0.0f ? width : 1.0f,
+                               height != 0.0f ? height : 1.0f);
+            const double reduce_z = zero_to_one ? 0.0 : 1.0;
+            const double scale_z = reg_float(r, vt + 2);
+            const double translate_z = reg_float(r, vt + 5);
+            glDepthRangeIndexed(0, translate_z - scale_z * reduce_z, translate_z + scale_z);
+        } else {
+            const uint32_t h = r[kSurfaceClip], v = r[kSurfaceClip + 1];
+            const float width = h >> 16, height = v >> 16;
+            glViewportIndexedf(0, h & 0xffff, v & 0xffff, width ? width : 1.0f,
+                               height ? height : 1.0f);
+        }
+
+        if (r[kScissor0] & 1) {
+            const uint32_t h = r[kScissor0 + 1], v = r[kScissor0 + 2];
+            const int32_t x0 = h & 0xffff, x1 = h >> 16;
+            int32_t y0 = v & 0xffff, y1 = v >> 16;
+            if (lower_left) {
+                const int32_t t = y0;
+                y0 = int32_t(target_height) - y1;
+                y1 = int32_t(target_height) - t;
+            }
+            glEnablei(GL_SCISSOR_TEST, 0);
+            glScissorIndexed(0, x0, y0, std::max(x1 - x0, 0), std::max(y1 - y0, 0));
+        } else {
+            glDisablei(GL_SCISSOR_TEST, 0);
+        }
+
+        if (r[kZetaEnable] && r[kDepthTestEnable]) {
+            core_.log_once("gpu: gl: unimplemented: depth test");
+        }
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+
+        if (r[kPrimitiveRestartEnable]) {
+            glEnable(GL_PRIMITIVE_RESTART);
+            glPrimitiveRestartIndex(r[kPrimitiveRestartIndex]);
+        } else {
+            glDisable(GL_PRIMITIVE_RESTART);
+        }
+        if (r[kFramebufferSrgb]) {
+            glEnable(GL_FRAMEBUFFER_SRGB);
+        } else {
+            glDisable(GL_FRAMEBUFFER_SRGB);
+        }
+
+        glBlendColor(reg_float(r, kBlendColor), reg_float(r, kBlendColor + 1),
+                     reg_float(r, kBlendColor + 2), reg_float(r, kBlendColor + 3));
+        const bool per_target = r[kBlendPerTargetEnabled];
+        for (uint32_t i = 0; i < kNumRenderTargets; i++) {
+            const uint32_t m = r[kColorMaskCommon] ? r[kColorMask0] : r[kColorMask0 + i];
+            glColorMaski(i, m & 1, (m >> 4) & 1, (m >> 8) & 1, (m >> 12) & 1);
+            if (!r[kBlendEnable0 + i]) {
+                glDisablei(GL_BLEND, i);
+                continue;
+            }
+            glEnablei(GL_BLEND, i);
+            /* separate_alpha, color op/src/dst, alpha op/src, then alpha dst. */
+            uint32_t b[7];
+            if (per_target) {
+                for (uint32_t k = 0; k < 7; k++) {
+                    b[k] = r[kBlendPerTarget0 + 8 * i + k];
+                }
+            } else {
+                for (uint32_t k = 0; k < 6; k++) {
+                    b[k] = r[kBlend + k];
+                }
+                b[6] = r[kBlend + 7];
+            }
+            if (b[0]) {
+                glBlendEquationSeparatei(i, blend_equation(b[1]), blend_equation(b[4]));
+                glBlendFuncSeparatei(i, blend_factor(b[2]), blend_factor(b[3]),
+                                     blend_factor(b[5]), blend_factor(b[6]));
+            } else {
+                glBlendEquationi(i, blend_equation(b[1]));
+                glBlendFunci(i, blend_factor(b[2]), blend_factor(b[3]));
+            }
+        }
+    }
+
+    void bind_textures(const DrawInput &in)
+    {
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        for (const TextureData &t : in.textures) {
+            GLuint tex = 0;
+            if (t.key) {
+                auto it = textures_.find(t.key);
+                if (it != textures_.end()) {
+                    tex = it->second;
+                } else if (!t.data.empty()) {
+                    tex = create_texture(t);
+                    textures_[t.key] = tex;
+                }
+            }
+            glBindTextureUnit(t.unit, tex);
+            glBindSampler(t.unit, tex ? get_sampler(t.tsc) : 0);
+        }
+    }
+
+    GLuint create_texture(const TextureData &t)
+    {
+        const GlFormat f = texture_gl_format(t.format.host);
+        const GLsizei w = t.tic.width(), h = t.tic.height();
+        GLuint tex;
+        if (t.array) {
+            glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &tex);
+            glTextureStorage3D(tex, 1, f.internal, w, h, t.layers);
+            if (t.format.compressed) {
+                glCompressedTextureSubImage3D(tex, 0, 0, 0, 0, w, h, t.layers, f.internal,
+                                              t.data.size(), t.data.data());
+            } else {
+                glTextureSubImage3D(tex, 0, 0, 0, 0, w, h, t.layers, f.format, f.type,
+                                    t.data.data());
+            }
+        } else {
+            glCreateTextures(GL_TEXTURE_2D, 1, &tex);
+            glTextureStorage2D(tex, 1, f.internal, w, h);
+            if (t.format.compressed) {
+                glCompressedTextureSubImage2D(tex, 0, 0, 0, w, h, f.internal, t.data.size(),
+                                              t.data.data());
+            } else {
+                glTextureSubImage2D(tex, 0, 0, 0, w, h, f.format, f.type, t.data.data());
+            }
+        }
+        const GLint swizzle[4] = {
+            swizzle_source(t.tic.swizzle(0)), swizzle_source(t.tic.swizzle(1)),
+            swizzle_source(t.tic.swizzle(2)), swizzle_source(t.tic.swizzle(3)),
+        };
+        glTextureParameteriv(tex, GL_TEXTURE_SWIZZLE_RGBA, swizzle);
+        glTextureParameteri(tex, GL_TEXTURE_MAX_LEVEL, 0);
+        return tex;
+    }
+
+    GLuint get_sampler(const uint32_t tsc[8])
+    {
+        uint64_t key = 0xcbf29ce484222325ull;
+        for (uint32_t i = 0; i < 8; i++) {
+            key = (key ^ tsc[i]) * 0x100000001b3ull;
+        }
+        GLuint &sampler = samplers_[key];
+        if (sampler) {
+            return sampler;
+        }
+        glCreateSamplers(1, &sampler);
+        glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, wrap_mode(tsc[0] & 7));
+        glSamplerParameteri(sampler, GL_TEXTURE_WRAP_T, wrap_mode((tsc[0] >> 3) & 7));
+        glSamplerParameteri(sampler, GL_TEXTURE_WRAP_R, wrap_mode((tsc[0] >> 6) & 7));
+        /* Only level 0 is uploaded, so mipmap filtering does not apply. */
+        glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER,
+                            (tsc[1] & 3) == 2 ? GL_LINEAR : GL_NEAREST);
+        glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER,
+                            ((tsc[1] >> 4) & 3) == 2 ? GL_LINEAR : GL_NEAREST);
+        float border[4];
+        std::memcpy(border, &tsc[4], sizeof(border));
+        glSamplerParameterfv(sampler, GL_TEXTURE_BORDER_COLOR, border);
+        return sampler;
+    }
+
+    /* Bound the cache; keep what this draw uses, since the caller checked for it. */
+    void evict_textures(const DrawInput &in)
+    {
+        constexpr size_t kMaxTextures = 1024;
+        if (textures_.size() <= kMaxTextures) {
+            return;
+        }
+        std::unordered_map<uint64_t, GLuint> keep;
+        for (const TextureData &t : in.textures) {
+            auto it = textures_.find(t.key);
+            if (it != textures_.end()) {
+                keep.insert(*it);
+                textures_.erase(it);
+            }
+        }
+        for (auto &[key, tex] : textures_) {
+            glDeleteTextures(1, &tex);
+        }
+        textures_ = std::move(keep);
+    }
+
+    void bind_vertex_input(const DrawInput &in)
+    {
+        glBindVertexArray(vao_);
+        /* GL has fewer binding slots than Maxwell has streams; give them out in use order. */
+        int binding_of[kNumVertexStreams];
+        std::fill(std::begin(binding_of), std::end(binding_of), -1);
+        GLuint next_binding = 0;
+        for (uint32_t i = 0; i < 32; i++) {
+            const uint32_t format = in.regs[kVertexAttribFormat0 + i];
+            const uint32_t stream = format & 0x1f;
+            const auto f = attrib_format(format);
+            const bool used = !(format & (1u << 6)) && f && in.streams[stream].enabled;
+            if (i >= GLuint(max_attribs_)) {
+                if (used) {
+                    core_.log_once("gpu: gl: unimplemented: vertex attribute %u", i);
+                }
+                continue;
+            }
+            if (used && binding_of[stream] < 0 && next_binding < GLuint(max_bindings_)) {
+                const VertexStreamData &d = in.streams[stream];
+                const GLuint b = next_binding++;
+                binding_of[stream] = b;
+                glNamedBufferData(stream_buffers_[b], d.data.size(), d.data.data(),
+                                  GL_STREAM_DRAW);
+                glVertexArrayVertexBuffer(vao_, b, stream_buffers_[b], 0, d.stride);
+                glVertexArrayBindingDivisor(vao_, b, d.divisor);
+            }
+            if (!used || binding_of[stream] < 0) {
+                glDisableVertexArrayAttrib(vao_, i);
+                glVertexAttrib4f(i, 0.0f, 0.0f, 0.0f, 0.0f);
+                continue;
+            }
+            const uint32_t offset = (format >> 7) & 0x3fff;
+            if (f->integer) {
+                glVertexArrayAttribIFormat(vao_, i, f->size, f->type, offset);
+            } else {
+                glVertexArrayAttribFormat(vao_, i, f->size, f->type, f->normalized, offset);
+            }
+            glVertexArrayAttribBinding(vao_, i, binding_of[stream]);
+            glEnableVertexArrayAttrib(vao_, i);
+        }
+    }
+
+    struct Target {
+        uint32_t format = 0;
+        uint32_t width = 0;
+        uint32_t height = 0;
+    };
+
+    Core &core_;
+    std::unique_ptr<RenderDoc> renderdoc_;
+    GLint max_attribs_ = 16;
+    GLint max_bindings_ = 16;
+    GLuint vao_ = 0;
+    GLuint fbo_ = 0;
+    GLuint index_buffer_ = 0;
+    GLuint stream_buffers_[kNumVertexStreams] = {};
+    GLuint target_textures_[kNumRenderTargets] = {};
+    Target targets_[kNumRenderTargets];
+    std::vector<GLuint> ubos_;
+    std::vector<GLuint> ssbos_;
+    std::unordered_map<uint64_t, GLuint> programs_;
+    std::unordered_map<uint64_t, GLuint> textures_;
+    std::unordered_map<uint64_t, GLuint> samplers_;
+};
+
+} // namespace
+
+std::unique_ptr<Renderer> make_renderer(Core &core)
+{
+    return std::make_unique<GlRenderer>(core);
+}
+
+} // namespace tegra_gpu::gl

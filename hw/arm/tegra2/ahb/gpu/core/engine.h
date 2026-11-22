@@ -69,6 +69,8 @@ protected:
     virtual void on_write(uint32_t method, uint32_t value) { (void)method; (void)value; }
 
     void set_reg(uint32_t method, uint32_t value) { regs_[method] = value; }
+    /* A reset value, in the registers and their shadow copy. */
+    void set_default(uint32_t method, uint32_t value) { regs_[method] = shadow_[method] = value; }
 
     uint64_t reg64(uint32_t hi_method) const
     {

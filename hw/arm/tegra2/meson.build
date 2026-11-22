@@ -124,6 +124,7 @@ arm_ss.add(files(
 tegra2_shader_recompiler_srcs = [
     'common/logging/log.cpp',
     'common/settings.cpp',
+    'video_core/textures/astc.cpp',
     'shader_recompiler/backend/glsl/emit_glsl_atomic.cpp',
     'shader_recompiler/backend/glsl/emit_glsl_barriers.cpp',
     'shader_recompiler/backend/glsl/emit_glsl_bitwise_conversion.cpp',
@@ -289,12 +290,14 @@ tegra2_gpu_core_files = files(
   'ahb/gpu/core/mme.cc',
   'ahb/gpu/core/shader.cc',
   'ahb/gpu/core/surface.cc',
+  'ahb/gpu/core/texture.cc',
   'ahb/gpu/core/threed.cc',
 )
 tegra2_gpu_core_args = []
 if opengl.found()
   tegra2_gpu_core_files += files(
     'ahb/gpu/core/gl/context.cc',
+    'ahb/gpu/core/gl/renderer.cc',
     'ahb/gpu/core/gl/thread.cc',
   )
   tegra2_gpu_core_args += ['-DTEGRA_GPU_HAVE_GL']

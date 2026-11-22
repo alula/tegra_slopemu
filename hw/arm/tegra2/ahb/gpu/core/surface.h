@@ -64,6 +64,8 @@ public:
         return off >= begin_ && off < begin_ + buf_.size() ? &buf_[off - begin_] : nullptr;
     }
     const Surface &surface() const { return surface_; }
+    /* The window's bytes as they are in memory. */
+    const std::vector<uint8_t> &raw() const { return buf_; }
 
 private:
     Surface surface_;
@@ -76,6 +78,13 @@ struct Rect {
 
     bool empty() const { return x0 >= x1 || y0 >= y1; }
 };
+
+/* The rows of a window loaded over the whole surface, tightly packed. */
+void window_to_linear(SurfaceWindow &window, std::vector<uint8_t> &out);
+
+/* The whole surface as tightly packed rows (width * bytes_per_pixel each). */
+bool read_linear(GpuMemory &memory, const Surface &surface, std::vector<uint8_t> &out);
+bool write_linear(GpuMemory &memory, const Surface &surface, const std::vector<uint8_t> &in);
 
 /*
  * Fill @rect of @surface with @pixel (bytes_per_pixel bytes). Only bytes

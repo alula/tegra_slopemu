@@ -19,6 +19,7 @@
 
 #include "tegra_common.h"
 
+#include "qemu/log.h"
 #include "qemu/main-loop.h"
 #include "sysemu/dma.h"
 
@@ -39,8 +40,8 @@ static int dma_range_is_valid(struct host1x_dma_gather *gather)
                __func__, cdma->ch_id, cdma->end << 2,
                gather->inlined, gather->base << 2, gather->get << 2);
 
-        g_assert_not_reached();
-
+        qemu_log_mask(LOG_GUEST_ERROR, "host1x: cdma%d reached DMAEND 0x%x\n",
+                      cdma->ch_id, cdma->end << 2);
         cdma->enabled = 0;
     }
 
@@ -81,14 +82,14 @@ static void module_feed(struct host1x_dma_gather *gather,
 {
     struct host1x_cdma *cdma = gather->cdma;
     struct host1x_module *module = cdma->module;
-    uint32_t *cmd_buf = host1x_dma_ptr + (gather->base << 2);
     uint32_t i;
 
     for (i = 0; i < count; i++) {
         if (cdma_stopped(gather))
             return;
 
-        host1x_module_write(module, offset, cmd_buf[gather->get++]);
+        host1x_module_write(module, offset,
+                            host1x_dma_read32(gather->base + gather->get++));
 
         if (incr)
             offset++;
@@ -100,24 +101,23 @@ static void module_feed_masked(struct host1x_dma_gather *gather,
 {
     struct host1x_cdma *cdma = gather->cdma;
     struct host1x_module *module = cdma->module;
-    uint32_t *cmd_buf = host1x_dma_ptr + (gather->base << 2);
     uint32_t i;
 
     FOREACH_BIT_SET(mask, i, mask_size) {
         if (cdma_stopped(gather))
             return;
 
-        host1x_module_write(module, offset + i, cmd_buf[gather->get++]);
+        host1x_module_write(module, offset + i,
+                            host1x_dma_read32(gather->base + gather->get++));
     }
 }
 
 void process_cmd_buf(struct host1x_dma_gather *gather)
 {
     struct host1x_cdma *cdma = gather->cdma;
-    uint32_t *cmd_buf = host1x_dma_ptr + (gather->base << 2);
 
     while ( !cdma_stopped(gather) ) {
-        uint32_t cmd = cmd_buf[gather->get++];
+        uint32_t cmd = host1x_dma_read32(gather->base + gather->get++);
         uint8_t opcode = CMD_OPCODE(cmd);
 
         TRACE_CDMA(cmd, gather->inlined, cdma->ch_id);
@@ -177,7 +177,8 @@ void process_cmd_buf(struct host1x_dma_gather *gather)
             gather_inlined.get = 0;
             gather_inlined.inlined = 1;
             gather_inlined.cdma = cdma;
-            gather_inlined.base = cmd_buf[gather->get++] >> 2;
+            gather_inlined.base =
+                host1x_dma_read32(gather->base + gather->get++) >> 2;
             gather_inlined.put = op.count;
 
             TPRINT("gather base=0x%08X count=%d insert=%d\n",

@@ -555,9 +555,7 @@ static void tegra_host1x_channel_priv_write(void *opaque, hwaddr offset,
             host1x_module_write(module, s->indoffset, value);
         } else {
             /* Indirect memory write */
-            uint32_t *mem = host1x_dma_ptr;
-
-            mem[s->indoffset] = ind_swap(value, s->indoff.indswap);
+            host1x_dma_write32(s->indoffset, ind_swap(value, s->indoff.indswap));
         }
 
         if (s->indoff.autoinc) {

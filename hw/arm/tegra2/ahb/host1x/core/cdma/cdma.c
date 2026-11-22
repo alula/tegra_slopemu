@@ -19,15 +19,17 @@
 
 #include "tegra_common.h"
 
+#include "qemu/log.h"
 
 #include "host1x_cdma.h"
 #include "host1x_cmd_processor.h"
 #include "host1x_module.h"
+#include "../../../../axi/mc/mc.h"
 
 #include "tegra_trace.h"
 
 /* TODO: get rid of globals */
-void *host1x_dma_ptr;
+AddressSpace *host1x_dma_as;
 __thread struct host1x_cdma *host1x_cdma_ptr;
 
 static void *host1x_cdma_thr(void *opaque)
@@ -126,12 +128,36 @@ void host1x_init_cdma(struct host1x_cdma *cdma, uint8_t ch_id)
     host1x_init_syncpt_waiter(&cdma->waiter);
 }
 
+uint32_t host1x_dma_read32(uint32_t word_addr)
+{
+    hwaddr addr = (hwaddr)word_addr << 2;
+    MemTxResult res;
+    uint32_t value = address_space_ldl_le(host1x_dma_as, addr,
+                                          MEMTXATTRS_UNSPECIFIED, &res);
+
+    if (res != MEMTX_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR, "host1x: DMA read failed at 0x%"
+                      HWADDR_PRIx "\n", addr);
+        return 0;
+    }
+    return value;
+}
+
+void host1x_dma_write32(uint32_t word_addr, uint32_t value)
+{
+    hwaddr addr = (hwaddr)word_addr << 2;
+    MemTxResult res;
+
+    address_space_stl_le(host1x_dma_as, addr, value, MEMTXATTRS_UNSPECIFIED,
+                         &res);
+    if (res != MEMTX_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR, "host1x: DMA write failed at 0x%"
+                      HWADDR_PRIx "\n", addr);
+    }
+}
+
 void host1x_init_dma(void)
 {
-    dma_addr_t dma_sz = 0x3fffffff;
-
-    host1x_dma_ptr = dma_memory_map(&address_space_memory, 0, &dma_sz,
-                                    DMA_DIRECTION_TO_DEVICE, MEMTXATTRS_UNSPECIFIED);
-
-    g_assert(host1x_dma_ptr != NULL);
+    host1x_dma_as = tegra_mc_get_iommu_address_space(TegraIommuDeviceName_Hc,
+                                                     NULL);
 }

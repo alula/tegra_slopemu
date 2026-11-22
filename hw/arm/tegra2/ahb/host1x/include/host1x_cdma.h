@@ -27,7 +27,11 @@
 
 #include "host1x_syncpts.h"
 
-extern void *host1x_dma_ptr;
+/* host1x memory accesses, through the SMMU (HC client). Addresses are in words. */
+extern AddressSpace *host1x_dma_as;
+
+uint32_t host1x_dma_read32(uint32_t word_addr);
+void host1x_dma_write32(uint32_t word_addr, uint32_t value);
 
 /* TODO: get rid of it*/
 extern __thread struct host1x_cdma *host1x_cdma_ptr;

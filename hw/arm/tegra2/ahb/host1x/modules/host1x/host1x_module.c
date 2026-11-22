@@ -142,7 +142,6 @@ void host1x_write(struct host1x_module *module, uint32_t offset, uint32_t data)
     case NV_CLASS_HOST_INDDATA_OFFSET_BEGIN ... NV_CLASS_HOST_INDDATA_OFFSET_END:
     {
         struct host1x_module *ind_module = get_host1x_module(regs->class_id);
-        uint32_t *mem = host1x_dma_ptr;
 
         if (regs->indctrl.rwn == WRITE) {
             if (regs->indctrl.acctype == REG) {
@@ -168,8 +167,9 @@ void host1x_write(struct host1x_module *module, uint32_t offset, uint32_t data)
                 if (regs->indctrl.indbe4)
                     wrmask |= 0xff000000;
 
-                mem[regs->indoffset] &= ~wrmask;
-                mem[regs->indoffset] |= (data & wrmask);
+                host1x_dma_write32(regs->indoffset,
+                                   (host1x_dma_read32(regs->indoffset) & ~wrmask) |
+                                   (data & wrmask));
             }
         } else {
             tegra_host1x_channel *channel =
@@ -181,7 +181,7 @@ void host1x_write(struct host1x_module *module, uint32_t offset, uint32_t data)
                 ret = host1x_module_read(ind_module, regs->indoffset);
             } else {
                 /* Indirect memory read */
-                ret = mem[regs->indoffset];
+                ret = host1x_dma_read32(regs->indoffset);
             }
 
             host1x_fifo_push(channel->fifo, ret);

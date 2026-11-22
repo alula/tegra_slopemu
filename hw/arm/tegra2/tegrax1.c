@@ -541,7 +541,12 @@ static void* tegra_init_sdmmc(int index, hwaddr base, qemu_irq irq, bool emmc, u
     // qdev_prop_set_bit(carddev, "emmc", emmc);
     if (emmc) {
         qdev_prop_set_uint32(carddev, "boot-partition-size", bootpartsize);
-        qdev_prop_set_uint32(carddev, "boot-config", 0x03); // both boot partitions enabled for boot.
+        /*
+         * PARTITION_CONFIG: boot from BOOT0, data access to the user area.
+         * The access bits are reloaded on every CMD0, and Horizon's FS
+         * relies on CMD0 selecting the user area.
+         */
+        qdev_prop_set_uint32(carddev, "boot-config", 0x08);
     }
     qdev_prop_set_bit(carddev, "single-reset", false);
     qdev_realize_and_unref(carddev, qdev_get_child_bus(tmpdev, "sd-bus"), &error_fatal);

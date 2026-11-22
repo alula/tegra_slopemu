@@ -33,6 +33,7 @@
 
 #include "iomap.h"
 #include "tegra_trace.h"
+#include "../../../../axi/mc/mc.h"
 
 #define TYPE_TEGRA_DC "tegra.dc"
 #define TEGRA_DC(obj) OBJECT_CHECK(tegra_dc, (obj), TYPE_TEGRA_DC)
@@ -103,7 +104,7 @@ static uint64_t tegra_dc_priv_read(void *opaque, hwaddr offset,
         }
         break;
 
-    case 0x500 ... 0x80a:
+    case 0x500 ... 0x839:
         ret = s->dc.cmd_display_window_header.window_a_select;
         ret += s->dc.cmd_display_window_header.window_b_select;
         ret += s->dc.cmd_display_window_header.window_c_select;
@@ -261,7 +262,7 @@ static void tegra_dc_priv_write(void *opaque, hwaddr offset,
 
         break;
 
-    case 0x500 ... 0x80a:
+    case 0x500 ... 0x839:
         if (s->dc.cmd_display_window_header.window_a_select) {
             TRACE_WRITE(s->iomem.addr, offset, old, value);
             write_window(&s->win_a, offset, value, st);
@@ -405,7 +406,11 @@ void tegra_dc_pixman_transform_rotate(pixman_image_t *image, int rotate, int *x,
 
 static void tegra_dc_compose_window(QemuConsole *console, display_window *win, int32_t rotate)
 {
-    if (!win->regs_active.win_options.win_enable || !win->surface)
+    if (!win->regs_active.win_options.win_enable)
+        return;
+
+    refresh_window(win);
+    if (!win->surface)
         return;
 
     int x = win->regs_active.win_position.h_position;
@@ -552,6 +557,12 @@ static void tegra_dc_priv_realize(DeviceState *dev, Error **errp)
     init_window(&s->win_c, WIN_C_CAPS);
     init_window(&s->win_d, WIN_C_CAPS);
     init_window(&s->win_t, WIN_C_CAPS);
+
+    /* Windows are fetched through this controller's SMMU client. */
+    AddressSpace *dma_as = tegra_mc_get_iommu_address_space(
+        s->module.class_id == 0x71 ? TegraIommuDeviceName_Dcb : TegraIommuDeviceName_Dc, NULL);
+    s->win_a.dma_as = s->win_b.dma_as = s->win_c.dma_as = dma_as;
+    s->win_d.dma_as = s->win_t.dma_as = dma_as;
 
     s->ptimer = ptimer_init(tegra_dc_vblank, s, PTIMER_POLICY_CONTINUOUS_TRIGGER);
     ptimer_transaction_begin(s->ptimer);

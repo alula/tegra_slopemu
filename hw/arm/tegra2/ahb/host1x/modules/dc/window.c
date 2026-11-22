@@ -168,74 +168,175 @@ uint32_t read_window(display_window *win, uint32_t offset, int st)
     return 0;
 }
 
-static void qemu_unmap_displaysurface_guestmem(pixman_image_t *image,
-                                               void *unused)
+/* A GOB is 64 bytes by 8 rows; see the Tegra X1 TRM, block linear surfaces. */
+#define GOB_WIDTH_SHIFT  6
+#define GOB_HEIGHT_SHIFT 3
+#define GOB_SHIFT        (GOB_WIDTH_SHIFT + GOB_HEIGHT_SHIFT)
+
+/* Scatter the low bits of @value into the set bits of @mask. */
+static uint32_t pdep32(uint32_t value, uint32_t mask)
 {
-    void *data = pixman_image_get_data(image);
-    uint32_t size = pixman_image_get_stride(image) *
-        pixman_image_get_height(image);
-    cpu_physical_memory_unmap(data, size, 0, 0);
+    uint32_t result = 0;
+
+    for (uint32_t bit = 1; mask; bit <<= 1) {
+        uint32_t lowest = mask & -mask;
+
+        if (value & bit) {
+            result |= lowest;
+        }
+        mask &= mask - 1;
+    }
+    return result;
 }
 
-static DisplaySurface *
-qemu_create_displaysurface_guestmem(int width, int height,
-                                    pixman_format_code_t format,
-                                    int linesize, uint64_t addr)
+/* Byte offset of byte column @xb, row @y in a block linear surface. */
+static uint64_t block_linear_offset(uint32_t xb, uint32_t y, uint32_t gobs_x,
+                                    uint32_t block_height_log2)
 {
-    DisplaySurface *surface;
-    hwaddr size;
-    void *data;
+    uint64_t block_size = (uint64_t)gobs_x << (GOB_SHIFT + block_height_log2);
+    uint32_t block_y = y >> (GOB_HEIGHT_SHIFT + block_height_log2);
+    uint32_t gob_y = (y >> GOB_HEIGHT_SHIFT) & ((1u << block_height_log2) - 1);
 
-    if (linesize == 0) {
-        linesize = width * PIXMAN_FORMAT_BPP(format) / 8;
-    }
-
-    size = (hwaddr)linesize * height;
-    data = cpu_physical_memory_map(addr, &size, 0);
-    if (size != (hwaddr)linesize * height) {
-        cpu_physical_memory_unmap(data, size, 0, 0);
-        return NULL;
-    }
-    if (data == NULL) return NULL;
-
-    surface = qemu_create_displaysurface_from
-        (width, height, format, linesize, data);
-    pixman_image_set_destroy_function
-        (surface->image, qemu_unmap_displaysurface_guestmem, NULL);
-
-    return surface;
+    return block_y * block_size +
+           ((uint64_t)(xb >> GOB_WIDTH_SHIFT) << (GOB_SHIFT + block_height_log2)) +
+           ((uint64_t)gob_y << GOB_SHIFT) +
+           pdep32(xb, 0x12f) + pdep32(y, 0xd0);
 }
 
+static void free_window_surface(display_window *win)
+{
+    qemu_free_displaysurface(win->surface);
+    win->surface = NULL;
+    g_free(win->pixels);
+    win->pixels = NULL;
+}
+
+/* (Re)create the host surface for the window's current size and format. */
 static void update_window_surface(display_window *win)
 {
-    uint32_t starting_address = 0;
+    int format = tegra_dc_to_pixman(win->regs_active.win_color_depth.color_depth);
+    int width = win->regs_active.win_size.h_size;
+    int height = win->regs_active.win_size.v_size;
 
-    if (tegra_dc_to_pixman(win->regs_active.win_color_depth.color_depth) == -1) return;
+    if (format == -1 || width == 0 || height == 0) {
+        free_window_surface(win);
+        return;
+    }
+    if (win->surface && surface_width(win->surface) == width &&
+        surface_height(win->surface) == height &&
+        surface_format(win->surface) == format) {
+        return;
+    }
 
-    //printf("Translating...\n");
-    IOMMUTLBEntry entry = tegra_mc_iommu_translate_for_device(TegraIommuDeviceName_Dc, win->regs_active.winbuf_start_addr.reg32);
-    //printf("Translated %p -> %p\n", (void *)(uintptr_t)win->regs_active.winbuf_start_addr.reg32, (void *)entry.translated_addr);
+    free_window_surface(win);
+    int linesize = width * PIXMAN_FORMAT_BPP(format) / 8;
+    win->pixels = g_malloc0((size_t)linesize * height);
+    win->surface = qemu_create_displaysurface_from(width, height, format,
+                                                   linesize, win->pixels);
+}
 
-    if (entry.translated_addr)
-        starting_address = entry.translated_addr;
-    else
-        starting_address = win->regs_active.winbuf_start_addr.reg32;
+/*
+ * Read a @width x @height pixel area of the source surface into @dst
+ * (linear, @width * bpp bytes per row).
+ */
+static void fetch_surface(display_window *win, uint8_t *dst, uint32_t width,
+                          uint32_t height, uint32_t bpp)
+{
+    win_common_regs *r = &win->regs_active;
+    uint32_t linesize = width * bpp;
+    uint32_t stride = r->win_line_stride.line_stride;
+    uint64_t addr = ((uint64_t)r->winbuf_start_addr_hi.start_addr_hi << 32) |
+                    r->winbuf_start_addr.reg32;
+    uint32_t h_offset = r->winbuf_addr_h_offset.reg32;
+    uint32_t v_offset = r->winbuf_addr_v_offset.reg32;
 
-//     starting_address += win->regs_active.win_buf_stride.reg32 * buf_index;
+    if (stride == 0) {
+        stride = linesize;
+    }
+    /*
+     * When fetching in decrementing direction, the offsets point at the last
+     * byte of the row and the last line. Turn them into the top left corner.
+     */
+    if (r->win_options.h_direction) {
+        h_offset = h_offset + 1 - linesize;
+    }
+    if (r->win_options.v_direction) {
+        v_offset = v_offset + 1 - height;
+    }
 
-    starting_address += win->regs_active.winbuf_addr_v_offset.reg32 * \
-                        win->regs_active.win_line_stride.line_stride;
+    if (r->winbuf_surface_kind.surface_kind != 2) {
+        /* Pitch. TODO: tiled (16x16) surfaces. */
+        for (uint32_t y = 0; y < height; y++) {
+            address_space_read(win->dma_as,
+                               addr + (uint64_t)(v_offset + y) * stride + h_offset,
+                               MEMTXATTRS_UNSPECIFIED, dst + (size_t)y * linesize, linesize);
+        }
+        return;
+    }
 
-    starting_address += win->regs_active.winbuf_addr_h_offset.reg32;
+    /* Block linear: the line stride is the surface width in bytes. */
+    uint32_t bh = r->winbuf_surface_kind.block_height;
+    uint32_t gobs_x = DIV_ROUND_UP(stride, 1u << GOB_WIDTH_SHIFT);
+    uint32_t rows = v_offset + height;
+    uint32_t blocks_y = DIV_ROUND_UP(rows, 1u << (GOB_HEIGHT_SHIFT + bh));
+    uint64_t size = ((uint64_t)gobs_x << (GOB_SHIFT + bh)) * blocks_y;
+    g_autofree uint8_t *tiled = g_malloc(size);
 
-    qemu_free_displaysurface(win->surface);
+    address_space_read(win->dma_as, addr, MEMTXATTRS_UNSPECIFIED, tiled, size);
+    for (uint32_t y = 0; y < height; y++) {
+        uint8_t *row = dst + (size_t)y * linesize;
 
-    win->surface = qemu_create_displaysurface_guestmem(
-            win->regs_active.win_size.h_size,
-            win->regs_active.win_size.v_size,
-tegra_dc_to_pixman(win->regs_active.win_color_depth.color_depth),
-            win->regs_active.win_line_stride.line_stride,
-            starting_address);
+        for (uint32_t x = 0; x < width; x++) {
+            uint64_t off = block_linear_offset(h_offset + x * bpp, v_offset + y, gobs_x, bh);
+            memcpy(row + x * bpp, tiled + off, bpp);
+        }
+    }
+}
+
+/* Copy the window's pixels from guest memory. */
+void refresh_window(display_window *win)
+{
+    win_common_regs *r = &win->regs_active;
+
+    update_window_surface(win);
+    if (!win->surface || !win->dma_as) {
+        return;
+    }
+
+    /* The window size is post-rotation, the direction bits apply to the source. */
+    uint32_t width = surface_width(win->surface);
+    uint32_t height = surface_height(win->surface);
+    uint32_t bpp = surface_bytes_per_pixel(win->surface);
+    bool h_dir = r->win_options.h_direction;
+    bool v_dir = r->win_options.v_direction;
+    bool scan_column = r->win_options.reg32 & BIT(4);
+
+    if (!scan_column && !h_dir && !v_dir) {
+        fetch_surface(win, win->pixels, width, height, bpp);
+        return;
+    }
+
+    uint32_t src_w = scan_column ? height : width;
+    uint32_t src_h = scan_column ? width : height;
+    g_autofree uint8_t *src = g_malloc((size_t)src_w * src_h * bpp);
+
+    fetch_surface(win, src, src_w, src_h, bpp);
+    for (uint32_t oy = 0; oy < height; oy++) {
+        uint8_t *row = win->pixels + (size_t)oy * width * bpp;
+
+        for (uint32_t ox = 0; ox < width; ox++) {
+            uint32_t sx = scan_column ? oy : ox;
+            uint32_t sy = scan_column ? ox : oy;
+
+            if (h_dir) {
+                sx = src_w - 1 - sx;
+            }
+            if (v_dir) {
+                sy = src_h - 1 - sy;
+            }
+            memcpy(row + ox * bpp, src + ((size_t)sy * src_w + sx) * bpp, bpp);
+        }
+    }
 }
 
 void write_window(display_window *win, uint32_t offset, uint32_t value, int st)

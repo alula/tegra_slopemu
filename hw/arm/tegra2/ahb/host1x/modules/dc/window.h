@@ -41,6 +41,10 @@ struct win_regs;
 
 typedef struct display_window {
     struct DisplaySurface *surface;
+    /* Host copy of the window's pixels, refreshed from guest memory. */
+    uint8_t *pixels;
+    /* The display controller's view of memory (through its SMMU client). */
+    AddressSpace *dma_as;
     QLIST_HEAD(, win_regs) regs_list;
     win_common_regs regs_active;
     win_common_regs regs_assembly;
@@ -52,5 +56,6 @@ void reset_window(display_window *win);
 uint32_t read_window(display_window *win, uint32_t offset, int st);
 void write_window(display_window *win, uint32_t offset, uint32_t value, int st);
 void latch_window_assembly(display_window *win);
+void refresh_window(display_window *win);
 
 #endif // TEGRA_DC_WIN_H

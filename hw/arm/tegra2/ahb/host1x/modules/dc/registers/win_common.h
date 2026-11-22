@@ -403,6 +403,30 @@ typedef union winbuf_uflow_status_u {
     uint32_t reg32;
 } winbuf_uflow_status_t;
 
+#define WINBUF_SURFACE_KIND_OFFSET 0x80B
+#define WINBUF_SURFACE_KIND_RESET  0x00000010
+typedef union winbuf_surface_kind_u {
+    struct {
+        unsigned int surface_kind:2;        /* 0 = pitch, 1 = tiled, 2 = block linear (BL_16B2) */
+        unsigned int undefined_bits_2_3:2;
+        unsigned int block_height:3;        /* Block linear: block height is 1 << block_height GOBs */
+        unsigned int undefined_bits_7_31:25;
+    };
+
+    uint32_t reg32;
+} winbuf_surface_kind_t;
+
+#define WINBUF_START_ADDR_HI_OFFSET 0x80D
+#define WINBUF_START_ADDR_HI_RESET  0x00000000
+typedef union winbuf_start_addr_hi_u {
+    struct {
+        unsigned int start_addr_hi:2;       /* Bits 33:32 of the start address */
+        unsigned int undefined_bits_2_31:30;
+    };
+
+    uint32_t reg32;
+} winbuf_start_addr_hi_t;
+
 typedef struct win_common_regs {
     DEFINE_REG32(win_options);
     DEFINE_REG32(win_byte_swap);
@@ -430,6 +454,8 @@ typedef struct win_common_regs {
     DEFINE_REG32(winbuf_addr_h_offset);
     DEFINE_REG32(winbuf_addr_v_offset);
     DEFINE_REG32(winbuf_uflow_status);
+    DEFINE_REG32(winbuf_surface_kind);
+    DEFINE_REG32(winbuf_start_addr_hi);
 } win_common_regs;
 
 extern regs_io_handler win_common_handler;

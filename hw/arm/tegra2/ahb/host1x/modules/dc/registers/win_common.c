@@ -110,6 +110,12 @@ static uint32_t win_common_read(void *regs, uint32_t offset)
     case WINBUF_UFLOW_STATUS_OFFSET:
         ret = win->winbuf_uflow_status.reg32;
         break;
+    case WINBUF_SURFACE_KIND_OFFSET:
+        ret = win->winbuf_surface_kind.reg32;
+        break;
+    case WINBUF_START_ADDR_HI_OFFSET:
+        ret = win->winbuf_start_addr_hi.reg32;
+        break;
     default:
         //g_assert_not_reached();
         break;
@@ -206,6 +212,12 @@ static void win_common_write(void *regs, uint32_t offset, uint32_t value)
     case WINBUF_UFLOW_STATUS_OFFSET:
         win->winbuf_uflow_status.reg32 = value;
         break;
+    case WINBUF_SURFACE_KIND_OFFSET:
+        win->winbuf_surface_kind.reg32 = value;
+        break;
+    case WINBUF_START_ADDR_HI_OFFSET:
+        win->winbuf_start_addr_hi.reg32 = value;
+        break;
     default:
         //g_assert_not_reached();
         break;
@@ -239,6 +251,8 @@ static void win_common_reset(void *regs)
     win->winbuf_addr_h_offset.reg32 = WINBUF_ADDR_H_OFFSET_RESET;
     win->winbuf_addr_v_offset.reg32 = WINBUF_ADDR_V_OFFSET_RESET;
     win->winbuf_uflow_status.reg32 = WINBUF_UFLOW_STATUS_RESET;
+    win->winbuf_surface_kind.reg32 = WINBUF_SURFACE_KIND_RESET;
+    win->winbuf_start_addr_hi.reg32 = WINBUF_START_ADDR_HI_RESET;
 }
 
 regs_io_handler win_common_handler = {
@@ -246,5 +260,5 @@ regs_io_handler win_common_handler = {
     .write = win_common_write,
     .reset = win_common_reset,
     .begin = 0x700,
-    .end   = 0x80A,
+    .end   = 0x80D,
 };

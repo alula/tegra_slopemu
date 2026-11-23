@@ -79,17 +79,23 @@ struct NxJoyconState {
     bool reply_due;
 };
 
-static uint8_t jc_crc8(const uint8_t *buf, size_t len)
+static uint8_t crc8(uint8_t poly, const uint8_t *buf, size_t len)
 {
     uint8_t crc = 0;
 
     for (size_t i = 0; i < len; i++) {
         crc ^= buf[i];
         for (int b = 0; b < 8; b++) {
-            crc = crc & 0x80 ? (crc << 1) ^ 0x8D : crc << 1;
+            crc = crc & 0x80 ? (crc << 1) ^ poly : crc << 1;
         }
     }
     return crc;
+}
+
+/* The rail frames' CRC. */
+static uint8_t jc_crc8(const uint8_t *buf, size_t len)
+{
+    return crc8(0x8D, buf, len);
 }
 
 static void jc_dump(NxJoyconState *s, const char *dir, const uint8_t *buf,
@@ -155,10 +161,11 @@ static void jc_reply_due(void *opaque)
     jc_flush(s);
 }
 
-static void jc_send_wired_ack(NxJoyconState *s, uint8_t command,
+/* @status: 0 for success; 0x0F answers HID disconnect (no HID link). */
+static void jc_send_wired_ack(NxJoyconState *s, uint8_t command, uint8_t status,
                               const uint8_t *payload, size_t len)
 {
-    uint8_t data[5] = { command, len & 0xFF, len >> 8 };
+    uint8_t data[5] = { command, len & 0xFF, len >> 8, status };
 
     jc_send_frame(s, JC_CMD_WIRED_ACK, data, payload, len);
 }
@@ -331,6 +338,18 @@ static void jc_subcmd(NxJoyconState *s, uint8_t subcmd, const uint8_t *d,
         }
         jc_send_subcmd_reply(s, subcmd, 0x80, out, 1);
         return;
+    case 0x21: /* MCU (NFC/IR) configuration */
+        /*
+         * Answered with the MCU's status: report 1, firmware 3.5, state 1
+         * (standby), and a CRC-8 (polynomial 0x07) of the block.
+         */
+        out[0] = 0x01;
+        out[4] = 0x03;
+        out[6] = 0x05;
+        out[7] = 0x01;
+        out[33] = crc8(0x07, out, 33);
+        jc_send_subcmd_reply(s, subcmd, 0xA0, out, 34);
+        return;
     case 0x43: /* read IMU registers */
         out[0] = len > 0 ? d[0] : 0;
         out[1] = len > 1 ? d[1] : 0;
@@ -388,10 +407,12 @@ static void jc_wired(NxJoyconState *s, uint8_t command, const uint8_t *p,
         for (int i = 0; i < 6; i++) {
             info[1 + i] = s->mac[5 - i];
         }
-        jc_send_wired_ack(s, command, info, sizeof(info));
+        jc_send_wired_ack(s, command, 0, info, sizeof(info));
+        return;
+    case 0x11: /* HID disconnect */
+        jc_send_wired_ack(s, command, 0x0F, NULL, 0);
         return;
     case 0x10: /* HID connect */
-    case 0x11: /* HID disconnect */
     case 0x12: /* HID report rate */
     case 0x20: /* baud rate */
         break;
@@ -399,7 +420,7 @@ static void jc_wired(NxJoyconState *s, uint8_t command, const uint8_t *p,
         qemu_log_mask(LOG_UNIMP, "joycon: unhandled wired command 0x%02x\n", command);
         break;
     }
-    jc_send_wired_ack(s, command, NULL, 0);
+    jc_send_wired_ack(s, command, 0, NULL, 0);
 }
 
 static void jc_frame(NxJoyconState *s, const uint8_t *f, size_t len)

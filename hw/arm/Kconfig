@@ -716,6 +716,7 @@ config ARMSSE
 config TEGRA2
     bool
     select I2C
+    select STELLARIS_GAMEPAD
     select SDHCI
     select SERIAL
     select LAN9118

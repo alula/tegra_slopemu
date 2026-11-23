@@ -34,6 +34,7 @@
 #include "hw/cpu/cluster.h"
 #include "exec/address-spaces.h"
 #include "hw/boards.h"
+#include "hw/irq.h"
 #include "hw/sysbus.h"
 #include "hw/arm/boot.h"
 #include "hw/loader.h"
@@ -53,6 +54,8 @@
 
 #include "hw/hw.h"
 #include "net/net.h"
+#include "hw/input/stellaris_gamepad.h"
+#include "qapi/qapi-types-ui.h"
 
 #include "ahb/host1x/modules/tsec/tsec.h"
 #include "apb/pmc/pmc.h"
@@ -614,6 +617,10 @@ static void* tegra_init_pmic(I2CBus *bus, uint8_t addr, uint32_t version)
     return addr;
 }*/
 
+/* Tegra GPIO numbers are port * 8 + pin, with port A = 0. */
+#define TEGRA_GPIO_PX6 (23 * 8 + 6)
+#define TEGRA_GPIO_PX7 (23 * 8 + 7)
+
 static void __tegrax1_init(MachineState *machine)
 {
     MemoryRegion *cop_sysmem = g_new0(MemoryRegion, 1);
@@ -933,6 +940,38 @@ static void __tegrax1_init(MachineState *machine)
     /* Game card detect (GPIO S3) is active-low: no game card inserted. */
     object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank4-port2",
                             BIT(3), &error_abort);
+    /*
+     * Interrupt lines of chips that are not modelled idle high (active-low):
+     * GPIO K4 is the USB-PD controller's alert ("CradleIrq"), Y0 the fuel
+     * gauge's ("BattMgicIrq"). Read as asserted, their drivers service
+     * them forever.
+     */
+    object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank2-port2",
+                            BIT(4), &error_abort);
+    object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank6-port0",
+                            BIT(0), &error_abort);
+
+    /* The volume up/down keys press the (active-low) volume buttons. */
+    {
+        static const int button_keycodes[] = {
+            Q_KEY_CODE_VOLUMEUP, Q_KEY_CODE_VOLUMEDOWN,
+        };
+        static const int button_gpios[] = { TEGRA_GPIO_PX6, TEGRA_GPIO_PX7 };
+        QList *keycodes = qlist_new();
+        DeviceState *buttons = qdev_new(TYPE_STELLARIS_GAMEPAD);
+
+        object_property_add_child(OBJECT(machine), "buttons", OBJECT(buttons));
+        for (int i = 0; i < ARRAY_SIZE(button_keycodes); i++) {
+            qlist_append_int(keycodes, button_keycodes[i]);
+        }
+        qdev_prop_set_array(buttons, "keycodes", keycodes);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(buttons), &error_fatal);
+        for (int i = 0; i < ARRAY_SIZE(button_gpios); i++) {
+            qdev_connect_gpio_out(buttons, i,
+                                  qemu_irq_invert(qdev_get_gpio_in(tegra_gpios_dev,
+                                                                   button_gpios[i])));
+        }
+    }
 
     /* Power managment controller */
     tegra_pmc_dev = tegra_init_obj_simple(TEGRA_PMC_BASE, NULL, "tegra.pmc", true);

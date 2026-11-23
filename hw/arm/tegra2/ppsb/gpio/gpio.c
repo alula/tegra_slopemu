@@ -20,6 +20,7 @@
 #include "tegra_common.h"
 
 #include "exec/address-spaces.h"
+#include "hw/irq.h"
 #include "hw/sysbus.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
@@ -155,6 +156,51 @@ static void tegra_gpio_set_reset_value(Object *obj, Visitor *v, const char *name
     if (!tegra_gpio_parse_prop_name(name, errp, &bank, &port)) return;
 
     s->reset_values[bank][port] = value;
+}
+
+/* Latch the enabled interrupts of @p for its inputs, which were @old. */
+static void tegra_gpio_latch(tegra_gpio_port *p, uint8_t old)
+{
+    uint8_t in = p->gpio_in.reg32;
+    uint8_t lvl = p->gpio_int_lvl.reg32;
+    uint8_t edge = p->gpio_int_lvl.reg32 >> 8;
+    uint8_t delta = p->gpio_int_lvl.reg32 >> 16;
+    uint8_t active = ~(in ^ lvl);
+    uint8_t edges = edge & (old ^ in) & (delta | active);
+    uint8_t levels = ~edge & active;
+
+    p->gpio_int_sta.reg32 |= (edges | levels) & p->gpio_cnf.reg32 &
+                             p->gpio_int_enb.reg32 & 0xFF;
+}
+
+static void tegra_gpio_update_irq(tegra_gpio *s, int bank)
+{
+    uint32_t pending = 0;
+
+    for (int port = 0; port < PORTS_NB; port++) {
+        tegra_gpio_port *p = &s->regs[bank * PORTS_NB + port];
+
+        pending |= p->gpio_int_sta.reg32 & p->gpio_cnf.reg32 &
+                   p->gpio_int_enb.reg32 & 0xFF;
+    }
+    qemu_set_irq(s->irq[bank], !!pending);
+}
+
+/* Input line n is GPIO n: port (A = 0, B = 1, ...) * 8 + pin. */
+static void tegra_gpio_set_input(void *opaque, int n, int level)
+{
+    tegra_gpio *s = opaque;
+    int port_nb = n / 8;
+    tegra_gpio_port *p = &s->regs[port_nb];
+    uint8_t old = p->gpio_in.reg32;
+
+    if (level) {
+        p->gpio_in.reg32 |= BIT(n % 8);
+    } else {
+        p->gpio_in.reg32 &= ~BIT(n % 8);
+    }
+    tegra_gpio_latch(p, old);
+    tegra_gpio_update_irq(s, port_nb / PORTS_NB);
 }
 
 static uint64_t tegra_gpio_priv_read(void *opaque, hwaddr offset,
@@ -333,6 +379,10 @@ static void tegra_gpio_priv_write(void *opaque, hwaddr offset,
         TRACE_WRITE(s->iomem.addr, offset, 0, value);
         break;
     }
+
+    /* Level interrupts stay pending while their level is active. */
+    tegra_gpio_latch(p, p->gpio_in.reg32);
+    tegra_gpio_update_irq(s, bank);
 }
 
 static void tegra_gpio_priv_reset(DeviceState *dev)
@@ -400,6 +450,8 @@ static void tegra_gpio_priv_realize(DeviceState *dev, Error **errp)
 
     for (i = 0; i < s->num_banks; i++)
         sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[i]);
+
+    qdev_init_gpio_in(dev, tegra_gpio_set_input, s->num_banks * PORTS_NB * 8);
 }
 
 static void tegra_gpio_class_init(ObjectClass *klass, void *data)

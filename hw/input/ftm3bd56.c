@@ -14,6 +14,7 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "hw/i2c/i2c.h"
+#include "hw/irq.h"
 #include "qom/object.h"
 #include "migration/vmstate.h"
 #include "ui/console.h"
@@ -117,6 +118,7 @@ struct TouchSlot {
 struct FTM3BD56State {
     I2CSlave parent_obj;
     QemuInputHandlerState *handler;
+    qemu_irq irq; /* active-low: asserted while there are events */
     int32_t addr;
     uint32_t num_args;
     uint32_t recv_pos;
@@ -166,15 +168,24 @@ static const VMStateDescription vmstate_ftm3bd56 = {
     }
 };
 
+static void ftm3bd56_update_irq(FTM3BD56State *s)
+{
+    qemu_set_irq(s->irq, s->events_num == 0);
+}
+
 static void ftm3bd56_write_event(FTM3BD56State *s, uint8_t event, uint8_t status, uint8_t *data)
 {
     uint8_t tmpevent[STMFTS_EVENT_SIZE]={};
 
     if (s->events_num == STMFTS_STACK_DEPTH-1) return; // No more space.
 
-    tmpevent[1] = event;
-    tmpevent[2] = status;
-    if (data) memcpy(&tmpevent[3], data, 5);
+    /*
+     * Events are as the chip sends them: the event ID first. hekate before
+     * v6.5.2 read them with a byte in front and needed them one byte later.
+     */
+    tmpevent[0] = event;
+    tmpevent[1] = status;
+    if (data) memcpy(&tmpevent[2], data, 6);
 
     memcpy(s->events[s->events_write_pos], tmpevent, sizeof(tmpevent));
     s->events_write_pos = (s->events_write_pos + 1) % STMFTS_STACK_DEPTH;
@@ -182,6 +193,7 @@ static void ftm3bd56_write_event(FTM3BD56State *s, uint8_t event, uint8_t status
 
     if (s->events_num == 1)
         s->events_read_pos = (s->events_read_pos + 1) % STMFTS_STACK_DEPTH;
+    ftm3bd56_update_irq(s);
 }
 
 static void ftm3bd56_update_axis(struct TouchSlot *slot, InputAxis axis, int64_t value, int width, int height)
@@ -313,6 +325,7 @@ static void ftm3bd56_realize(DeviceState *dev, Error **errp)
 
     s->handler = qemu_input_handler_register((DeviceState *)s,
                                              &ftm3bd56_handler);
+    qdev_init_gpio_out_named(dev, &s->irq, "irq", 1);
 }
 
 static void ftm3bd56_unrealize(DeviceState *dev)
@@ -349,6 +362,19 @@ static void ftm3bd56_reset(DeviceState *dev)
     s->regs[0x70+2] = 0x0;
     s->regs[0x70+3] = 0x1;
 }
+
+/*
+ * The hardware registers read through STMFTS_WRITE_REG: the chip ID (0x3670,
+ * an FTS4) at 0x0004 followed by the firmware version and the config ID and
+ * version. The event count (0x0023) is computed.
+ */
+#define STMFTS_HW_REG_EVENT_COUNT 0x23
+static const uint8_t ftm3bd56_hw_regs[0x30] = {
+    [0x04] = 0x36, [0x05] = 0x70, /* chip ID */
+    [0x06] = 0x00, [0x07] = 0x32, /* firmware version */
+    [0x08] = 0x00,                /* config ID */
+    [0x09] = 0x01,                /* config version */
+};
 
 static int ftm3bd56_send(I2CSlave *i2c, uint8_t data)
 {
@@ -433,6 +459,7 @@ static uint8_t ftm3bd56_recv(I2CSlave *i2c)
                     if (s->events_num > 1)
                         s->events_read_pos = (s->events_read_pos + 1) % STMFTS_STACK_DEPTH;
                     s->events_num--;
+                    ftm3bd56_update_irq(s);
                 }
             }
             return s->events[s->events_read_pos][s->recv_pos++ % STMFTS_EVENT_SIZE];
@@ -462,9 +489,19 @@ static uint8_t ftm3bd56_recv(I2CSlave *i2c)
         return 0;
     }
     else if (addr == STMFTS_WRITE_REG && s->num_args == 2) {
-        if (s->cmd_args[0] == 0x0 && s->cmd_args[1] == 0x23) { // Total events
-            return s->recv_pos++ != 1 ? 0 : s->events_num<<1;
+        /*
+         * Hardware registers: a 16-bit big-endian address, then any number
+         * of bytes after a dummy one.
+         */
+        uint32_t pos = (s->cmd_args[0] << 8 | s->cmd_args[1]) + s->recv_pos - 1;
+
+        if (s->recv_pos++ == 0) {
+            return 0;
         }
+        if (pos == STMFTS_HW_REG_EVENT_COUNT) {
+            return s->events_num << 1;
+        }
+        return pos < sizeof(ftm3bd56_hw_regs) ? ftm3bd56_hw_regs[pos] : 0;
     }
 
     qemu_log_mask(LOG_GUEST_ERROR, "%s: unhandled addr, returning 0: 0x%02X\n",

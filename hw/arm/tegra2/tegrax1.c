@@ -621,6 +621,7 @@ static void* tegra_init_pmic(I2CBus *bus, uint8_t addr, uint32_t version)
 #define TEGRA_GPIO_PE6 (4 * 8 + 6)
 #define TEGRA_GPIO_PH6 (7 * 8 + 6)
 #define TEGRA_GPIO_PK4 (10 * 8 + 4)
+#define TEGRA_GPIO_PX1 (23 * 8 + 1)
 #define TEGRA_GPIO_PX6 (23 * 8 + 6)
 #define TEGRA_GPIO_PX7 (23 * 8 + 7)
 
@@ -941,10 +942,11 @@ static void __tegrax1_init(MachineState *machine)
                                             NULL);
     /*
      * The volume buttons (GPIO X6/X7) are active-low. Report them released,
-     * otherwise boot2 sees both held and boots into maintenance mode.
+     * otherwise boot2 sees both held and boots into maintenance mode. The
+     * touch panel's interrupt (X1) is active-low too.
      */
     object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank5-port3",
-                            BIT(6) | BIT(7), &error_abort);
+                            BIT(1) | BIT(6) | BIT(7), &error_abort);
     /* Game card detect (GPIO S3) is active-low: no game card inserted. */
     object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank4-port2",
                             BIT(3), &error_abort);
@@ -1191,6 +1193,9 @@ static void __tegrax1_init(MachineState *machine)
 
     /* TouchPanel */
     tegra_i2c_touch_panel_dev = i2c_slave_create_simple(tegra_i2c_get_bus(tegra_idc3_dev), "ftm3bd56", 0x49);
+    /* Its interrupt is GPIO X1 ("TpIrq"). */
+    qdev_connect_gpio_out_named(DEVICE(tegra_i2c_touch_panel_dev), "irq", 0,
+                                qdev_get_gpio_in(tegra_gpios_dev, TEGRA_GPIO_PX1));
 
     /* Tmp451 (Temperature Sensor) */
     tegra_i2c_tmpsensor_dev = i2c_slave_create_simple(tegra_i2c_get_bus(tegra_idc1_dev), "dummyi2c", 0x4C);

@@ -618,6 +618,7 @@ static void* tegra_init_pmic(I2CBus *bus, uint8_t addr, uint32_t version)
 }*/
 
 /* Tegra GPIO numbers are port * 8 + pin, with port A = 0. */
+#define TEGRA_GPIO_PK4 (10 * 8 + 4)
 #define TEGRA_GPIO_PX6 (23 * 8 + 6)
 #define TEGRA_GPIO_PX7 (23 * 8 + 7)
 
@@ -941,13 +942,9 @@ static void __tegrax1_init(MachineState *machine)
     object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank4-port2",
                             BIT(3), &error_abort);
     /*
-     * Interrupt lines of chips that are not modelled idle high (active-low):
-     * GPIO K4 is the USB-PD controller's alert ("CradleIrq"), Y0 the fuel
-     * gauge's ("BattMgicIrq"). Read as asserted, their drivers service
-     * them forever.
+     * The fuel gauge's alert (GPIO Y0, "BattMgicIrq") is active-low and the
+     * gauge is a register dummy: idle, or its driver services it forever.
      */
-    object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank2-port2",
-                            BIT(4), &error_abort);
     object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank6-port0",
                             BIT(0), &error_abort);
 
@@ -1340,13 +1337,10 @@ static void __tegrax1_init(MachineState *machine)
     dummyi2c_set_regs(tegra_i2c_fuel_dev, fuel_regs, sizeof(fuel_regs), sizeof(uint16_t), sizeof(fuel_regs)/sizeof(uint16_t));
 
     /* USB-PD controller */
-    tegra_i2c_usbpd_dev = i2c_slave_create_simple(tegra_i2c_get_bus(tegra_idc1_dev), "dummyi2c", 0x18);
-
-    uint16_t usbpd_regs[0x100]={};
-
-    usbpd_regs[0x4E] = 0x0001;
-
-    dummyi2c_set_regs(tegra_i2c_usbpd_dev, usbpd_regs, sizeof(usbpd_regs), sizeof(uint16_t), sizeof(usbpd_regs)/sizeof(uint16_t));
+    tegra_i2c_usbpd_dev = i2c_slave_create_simple(tegra_i2c_get_bus(tegra_idc1_dev), "bm92t36", 0x18);
+    /* Its alert is GPIO K4 ("CradleIrq"). */
+    qdev_connect_gpio_out_named(DEVICE(tegra_i2c_usbpd_dev), "alert-n", 0,
+                                qdev_get_gpio_in(tegra_gpios_dev, TEGRA_GPIO_PK4));
 
     /* Host1x IO */
     tegra_grhost_dev = sysbus_create_varargs("tegra.grhost",

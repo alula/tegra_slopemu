@@ -75,6 +75,7 @@ arm_ss.add(files(
   'trace.c',
 
   'dummyio/dummyio.c',
+  'bm92t36/bm92t36.c',
   'dummyi2c/dummyi2c.c',
 
   'ahb/host1x/core/cdma/cdma.c',

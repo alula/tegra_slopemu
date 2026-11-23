@@ -20,6 +20,7 @@
 #include "tegra_common.h"
 
 #include "hw/sysbus.h"
+#include "hw/char/serial.h"
 
 #include "uart.h"
 #include "iomap.h"
@@ -46,7 +47,56 @@ typedef struct tegra_uart_state {
     DEFINE_REG32(mie);
     DEFINE_REG32(vendor_status);
     DEFINE_REG32(asr);
+
+    SerialMM *serial; /* the 16550 below these registers */
+    MemoryRegion lsr_iomem;
 } tegra_uart;
+
+/*
+ * The 16550's LSR is 8 bits; Tegra's adds RX_FIFO_EMPTY (bit 9), which
+ * drivers poll to drain the FIFO. TX_FIFO_FULL (bit 8) is never set,
+ * since characters leave at once.
+ */
+static uint64_t tegra_uart_lsr_read(void *opaque, hwaddr offset, unsigned size)
+{
+    tegra_uart *s = opaque;
+    uint64_t lsr = 0;
+
+    memory_region_dispatch_read(&s->serial->serial.io, 0x14, &lsr, MO_32,
+                                MEMTXATTRS_UNSPECIFIED);
+    if (fifo8_is_empty(&s->serial->serial.recv_fifo)) {
+        lsr |= BIT(9);
+    }
+    return lsr;
+}
+
+static void tegra_uart_lsr_write(void *opaque, hwaddr offset, uint64_t value,
+                                 unsigned size)
+{
+    tegra_uart *s = opaque;
+
+    memory_region_dispatch_write(&s->serial->serial.io, 0x14, value, MO_32,
+                                 MEMTXATTRS_UNSPECIFIED);
+}
+
+static const MemoryRegionOps tegra_uart_lsr_ops = {
+    .read = tegra_uart_lsr_read,
+    .write = tegra_uart_lsr_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+void tegra_uart_set_serial(void *dev, void *serial, MemoryRegion *sysmem,
+                           hwaddr base)
+{
+    tegra_uart *s = TEGRA_UART(dev);
+
+    s->serial = serial;
+    memory_region_init_io(&s->lsr_iomem, OBJECT(dev), &tegra_uart_lsr_ops, s,
+                          "tegra.uart-lsr", 4);
+    memory_region_add_subregion_overlap(sysmem, base + 0x14, &s->lsr_iomem, 1);
+}
 
 static const VMStateDescription vmstate_tegra_uart = {
     .name = "tegra.uart",
@@ -113,7 +163,16 @@ static uint64_t tegra_uart_priv_read(void *opaque, hwaddr offset,
         if (tegra_board >= TEGRAX1_BOARD) ret = s->mie.reg32;
         break;
     case VENDOR_STATUS_OFFSET:
-        if (tegra_board >= TEGRAX1_BOARD) ret = s->vendor_status.reg32;
+        if (tegra_board >= TEGRAX1_BOARD) {
+            /*
+             * Characters arrive and leave at once, so both paths are idle;
+             * the RX FIFO counter is that of the 16550.
+             */
+            ret = BIT(1) | BIT(0);
+            if (s->serial) {
+                ret |= (uint32_t)s->serial->serial.recv_fifo.num << 16;
+            }
+        }
         break;
     case ASR_OFFSET:
         ret = s->asr.reg32;

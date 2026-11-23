@@ -58,6 +58,7 @@
 #include "qapi/qapi-types-ui.h"
 
 #include "ahb/host1x/modules/tsec/tsec.h"
+#include "apb/uart/uart.h"
 #include "apb/pmc/pmc.h"
 #include "ahb/sb/sb.h"
 #include "ppsb/evp/evp.h"
@@ -1066,24 +1067,28 @@ static void __tegrax1_init(MachineState *machine)
                                      serial_hd(0),
                                      DEVICE_LITTLE_ENDIAN);
     tegra_uarta_vendor_dev = sysbus_create_simple("tegra.uart", TEGRA_UARTA_BASE+0x20, NULL);
+    tegra_uart_set_serial(tegra_uarta_vendor_dev, tegra_uarta_dev, sysmem, TEGRA_UARTA_BASE);
 
     tegra_uartb_dev = serial_mm_init(sysmem, TEGRA_UARTB_BASE, 2,
                                      DIRQ(INT_UARTB), UART_BAUDRATE,
                                      serial_hd(1),
                                      DEVICE_LITTLE_ENDIAN);
     tegra_uartb_vendor_dev = sysbus_create_simple("tegra.uart", TEGRA_UARTB_BASE+0x20, NULL);
+    tegra_uart_set_serial(tegra_uartb_vendor_dev, tegra_uartb_dev, sysmem, TEGRA_UARTB_BASE);
 
     tegra_uartc_dev = serial_mm_init(sysmem, TEGRA_UARTC_BASE, 2,
                                      DIRQ(INT_UARTC), UART_BAUDRATE,
                                      serial_hd(2),
                                      DEVICE_LITTLE_ENDIAN);
     tegra_uartc_vendor_dev = sysbus_create_simple("tegra.uart", TEGRA_UARTC_BASE+0x20, NULL);
+    tegra_uart_set_serial(tegra_uartc_vendor_dev, tegra_uartc_dev, sysmem, TEGRA_UARTC_BASE);
 
     tegra_uartd_dev = serial_mm_init(sysmem, TEGRA_UARTD_BASE, 2,
                                      DIRQ(INT_UARTD), UART_BAUDRATE,
                                      serial_hd(3),
                                      DEVICE_LITTLE_ENDIAN);
     tegra_uartd_vendor_dev = sysbus_create_simple("tegra.uart", TEGRA_UARTD_BASE+0x20, NULL);
+    tegra_uart_set_serial(tegra_uartd_vendor_dev, tegra_uartd_dev, sysmem, TEGRA_UARTD_BASE);
 
     /* IOBIST */
     tegra_iobist_dev = tegra_init_dummyio(TEGRA_IOBIST_BASE, TEGRA_IOBIST_SIZE, "tegra.iobist", false);

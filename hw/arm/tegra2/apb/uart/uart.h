@@ -197,4 +197,13 @@ typedef union asr_u {
     uint32_t reg32;
 } asr_t;
 
+#include "exec/memory.h"
+
+/*
+ * The 16550 (a SerialMM at @base in @sysmem) whose state the vendor
+ * registers report; also extends its LSR.
+ */
+void tegra_uart_set_serial(void *dev, void *serial, MemoryRegion *sysmem,
+                           hwaddr base);
+
 #endif // TEGRA_UART_H

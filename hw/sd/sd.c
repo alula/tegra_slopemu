@@ -2402,12 +2402,36 @@ static bool sd_generic_read_byte(SDState *sd, uint8_t *value)
     return false;
 }
 
+/*
+ * blk_is_inserted() is a coroutine round trip outside of coroutines, too
+ * slow to call for every byte: transfers check the medium once.
+ */
+static bool sd_medium_ready(SDState *sd)
+{
+    return sd->blk && blk_is_inserted(sd->blk) && sd->enable;
+}
+
+static void sd_do_write_byte(SDState *sd, uint8_t value);
+
 void sd_write_byte(SDState *sd, uint8_t value)
 {
-    int i;
+    if (sd_medium_ready(sd)) {
+        sd_do_write_byte(sd, value);
+    }
+}
 
-    if (!sd->blk || !blk_is_inserted(sd->blk) || !sd->enable)
-        return;
+static void sd_write_data(SDState *sd, const uint8_t *buf, size_t length)
+{
+    if (sd_medium_ready(sd)) {
+        for (size_t i = 0; i < length; i++) {
+            sd_do_write_byte(sd, buf[i]);
+        }
+    }
+}
+
+static void sd_do_write_byte(SDState *sd, uint8_t value)
+{
+    int i;
 
     if (sd->state != sd_receivingdata_state) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -2531,15 +2555,30 @@ void sd_write_byte(SDState *sd, uint8_t value)
     }
 }
 
+static uint8_t sd_do_read_byte(SDState *sd);
+
 uint8_t sd_read_byte(SDState *sd)
+{
+    return sd_medium_ready(sd) ? sd_do_read_byte(sd) : 0x00;
+}
+
+static void sd_read_data(SDState *sd, uint8_t *buf, size_t length)
+{
+    if (!sd_medium_ready(sd)) {
+        memset(buf, 0, length);
+        return;
+    }
+    for (size_t i = 0; i < length; i++) {
+        buf[i] = sd_do_read_byte(sd);
+    }
+}
+
+static uint8_t sd_do_read_byte(SDState *sd)
 {
     /* TODO: Append CRCs */
     const uint8_t dummy_byte = 0x00;
     uint8_t ret;
     uint32_t io_len;
-
-    if (!sd->blk || !blk_is_inserted(sd->blk) || !sd->enable)
-        return dummy_byte;
 
     if (sd->state != sd_sendingdata_state) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -2890,6 +2929,8 @@ static void sdmmc_common_class_init(ObjectClass *klass, void *data)
     sc->do_command = sd_do_command;
     sc->write_byte = sd_write_byte;
     sc->read_byte = sd_read_byte;
+    sc->write_data = sd_write_data;
+    sc->read_data = sd_read_data;
     sc->receive_ready = sd_receive_ready;
     sc->data_ready = sd_data_ready;
     sc->enable = sd_enable;

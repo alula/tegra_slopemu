@@ -68,3 +68,9 @@ sd = "sd.img"
 # the fly (block/nxbis.c). true means bis_key_00..03 from the keys file, or
 # give 4 key names / hex literals. user_offset defaults to 8 MiB (BOOT0+BOOT1).
 emmc = { file = "emmc.qcow2", bis_keys = true }
+
+# Joy-Cons on the rails. Without a dump of its SPI flash (512 KiB, e.g. from
+# jc_toolkit), each side gets a made-up one.
+# [joycon]
+# right_spi = "spi_right.bin"
+# left_spi = "spi_left.bin"

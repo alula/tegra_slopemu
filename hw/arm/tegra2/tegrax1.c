@@ -56,6 +56,7 @@
 #include "net/net.h"
 
 #include "ahb/host1x/modules/tsec/tsec.h"
+#include "joycon/joycon.h"
 #include "apb/uart/uart.h"
 #include "apb/pmc/pmc.h"
 #include "ahb/sb/sb.h"
@@ -617,13 +618,19 @@ static void* tegra_init_pmic(I2CBus *bus, uint8_t addr, uint32_t version)
 }*/
 
 /* Tegra GPIO numbers are port * 8 + pin, with port A = 0. */
+#define TEGRA_GPIO_PE6 (4 * 8 + 6)
+#define TEGRA_GPIO_PH6 (7 * 8 + 6)
 #define TEGRA_GPIO_PK4 (10 * 8 + 4)
 #define TEGRA_GPIO_PX6 (23 * 8 + 6)
 #define TEGRA_GPIO_PX7 (23 * 8 + 7)
 
+/* SPI flash dumps of the Joy-Cons, from -machine joycon-{left,right}-spi=. */
+static char *joycon_spi[2];
+
 static void __tegrax1_init(MachineState *machine)
 {
     DeviceState *tegra_buttons_dev;
+    Chardev *joycon[2];
     MemoryRegion *cop_sysmem = g_new0(MemoryRegion, 1);
     MemoryRegion *ape_sysmem = g_new0(MemoryRegion, 1);
     //AddressSpace *cop_as = g_new0(AddressSpace, 1);
@@ -947,6 +954,11 @@ static void __tegrax1_init(MachineState *machine)
      */
     object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank6-port0",
                             BIT(0), &error_abort);
+    /* Joy-Con attach detect (E6 left, H6 right) is low while attached. */
+    object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank1-port0",
+                            BIT(6), &error_abort);
+    object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank1-port3",
+                            BIT(6), &error_abort);
 
     /* The buttons on the console; the power button is wired to the PMIC. */
     tegra_buttons_dev = qdev_new("nx-buttons");
@@ -1055,16 +1067,22 @@ static void __tegrax1_init(MachineState *machine)
     tegra_uarta_vendor_dev = sysbus_create_simple("tegra.uart", TEGRA_UARTA_BASE+0x20, NULL);
     tegra_uart_set_serial(tegra_uarta_vendor_dev, tegra_uarta_dev, sysmem, TEGRA_UARTA_BASE);
 
+    /* The Joy-Con rails: left on UART-C, right on UART-B. */
+    joycon[0] = nx_joycon_new("joycon-left", false, joycon_spi[0], &error_fatal);
+    joycon[1] = nx_joycon_new("joycon-right", true, joycon_spi[1], &error_fatal);
+    nx_joycon_connect_detect(joycon[0], qdev_get_gpio_in(tegra_gpios_dev, TEGRA_GPIO_PE6));
+    nx_joycon_connect_detect(joycon[1], qdev_get_gpio_in(tegra_gpios_dev, TEGRA_GPIO_PH6));
+
     tegra_uartb_dev = serial_mm_init(sysmem, TEGRA_UARTB_BASE, 2,
                                      DIRQ(INT_UARTB), UART_BAUDRATE,
-                                     serial_hd(1),
+                                     serial_hd(1) ?: joycon[1],
                                      DEVICE_LITTLE_ENDIAN);
     tegra_uartb_vendor_dev = sysbus_create_simple("tegra.uart", TEGRA_UARTB_BASE+0x20, NULL);
     tegra_uart_set_serial(tegra_uartb_vendor_dev, tegra_uartb_dev, sysmem, TEGRA_UARTB_BASE);
 
     tegra_uartc_dev = serial_mm_init(sysmem, TEGRA_UARTC_BASE, 2,
                                      DIRQ(INT_UARTC), UART_BAUDRATE,
-                                     serial_hd(2),
+                                     serial_hd(2) ?: joycon[0],
                                      DEVICE_LITTLE_ENDIAN);
     tegra_uartc_vendor_dev = sysbus_create_simple("tegra.uart", TEGRA_UARTC_BASE+0x20, NULL);
     tegra_uart_set_serial(tegra_uartc_vendor_dev, tegra_uartc_dev, sysmem, TEGRA_UARTC_BASE);
@@ -1799,8 +1817,41 @@ static void tegrax1_reset(MachineState *state, ShutdownCause cause)
     tegra_cpu_reset_deassert(cpu_id, 1);
 }
 
+static char *tegrax1_get_joycon_left_spi(Object *obj, Error **errp)
+{
+    return g_strdup(joycon_spi[0]);
+}
+
+static void tegrax1_set_joycon_left_spi(Object *obj, const char *value, Error **errp)
+{
+    g_free(joycon_spi[0]);
+    joycon_spi[0] = g_strdup(value);
+}
+
+static char *tegrax1_get_joycon_right_spi(Object *obj, Error **errp)
+{
+    return g_strdup(joycon_spi[1]);
+}
+
+static void tegrax1_set_joycon_right_spi(Object *obj, const char *value, Error **errp)
+{
+    g_free(joycon_spi[1]);
+    joycon_spi[1] = g_strdup(value);
+}
+
 static void __tegrax1_machine_init(MachineClass *mc, const char *desc)
 {
+    ObjectClass *oc = OBJECT_CLASS(mc);
+
+    object_class_property_add_str(oc, "joycon-left-spi", tegrax1_get_joycon_left_spi,
+                                  tegrax1_set_joycon_left_spi);
+    object_class_property_set_description(oc, "joycon-left-spi",
+        "SPI flash dump of the left Joy-Con (made up if not given)");
+    object_class_property_add_str(oc, "joycon-right-spi", tegrax1_get_joycon_right_spi,
+                                  tegrax1_set_joycon_right_spi);
+    object_class_property_set_description(oc, "joycon-right-spi",
+        "SPI flash dump of the right Joy-Con (made up if not given)");
+
     mc->desc = desc;
     mc->init = tegrax1_init;
     mc->reset = tegrax1_reset;

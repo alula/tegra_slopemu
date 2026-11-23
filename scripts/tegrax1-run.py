@@ -142,6 +142,11 @@ class Launcher:
         if "shader_dump_dir" in gpu:
             self.args += ["-global", "driver=tegra.gpu,property=shader-dump-dir,"
                           f"value={self.path(gpu['shader_dump_dir'])}"]
+        joycon = cfg.get("joycon", {})
+        for side in ("left", "right"):
+            if f"{side}_spi" in joycon:
+                self.args += ["-machine",
+                              f"joycon-{side}-spi={self.path(joycon[side + '_spi'])}"]
         # serial0 is UART-A. "vc" shows it as a tab of the graphical display.
         serial = cfg.get("serial", "vc")
         if serial == "stdio":

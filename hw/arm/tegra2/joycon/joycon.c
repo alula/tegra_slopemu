@@ -1,0 +1,691 @@
+/*
+ * Nintendo Switch Joy-Con attached to the rail UART.
+ *
+ * The console talks to the Joy-Con in frames of
+ *   19 01 03 size_lo size_hi cmd data[5] crc payload...
+ * (19 81 03 in the other direction), where size counts cmd up to the end
+ * of the payload and crc is a CRC-8 (polynomial 0x8D) of bytes 5..10.
+ * 0xA5 is the handshake, 0x91 commands (data[0] is the command, answered
+ * with 0x94) set up the link, and 0x92 frames carry the same HID reports
+ * as Bluetooth: output reports with rumble and subcommands from the
+ * console, input reports (0x30, 0x21 for subcommand replies) back.
+ *
+ * Buttons, stick and battery are QOM properties, for frontends to set with
+ * qom-set; "attached" plugs the Joy-Con into the rail and out of it.
+ *
+ * This work is licensed under the GNU GPL license version 2 or later.
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/log.h"
+#include "qemu/cutils.h"
+#include "qemu/timer.h"
+#include "qapi/error.h"
+#include "qapi/visitor.h"
+#include "chardev/char.h"
+#include "sysemu/reset.h"
+#include "joycon.h"
+
+OBJECT_DECLARE_SIMPLE_TYPE(NxJoyconState, CHARDEV_NX_JOYCON)
+
+#define JC_SPI_SIZE      0x80000
+#define JC_HDR_SIZE      12
+#define JC_MAX_FRAME     0x200
+#define JC_REPORT_SIZE   49
+
+#define JC_CMD_HANDSHAKE 0xA5
+#define JC_CMD_WIRED     0x91
+#define JC_CMD_HID       0x92
+#define JC_CMD_WIRED_ACK 0x94
+
+#define JC_WIRED_GET_INFO 0x01
+
+/* SPI flash layout. */
+#define SPI_PAIRING      0x2000
+#define SPI_SERIAL       0x6000
+#define SPI_DEVICE_TYPE  0x6012
+#define SPI_COLOR_INFO   0x601B
+#define SPI_IMU_CAL      0x6020
+#define SPI_STICK_CAL    0x603D
+#define SPI_COLORS       0x6050
+#define SPI_IMU_PARAMS   0x6080
+#define SPI_STICK_PARAMS 0x6086
+
+struct NxJoyconState {
+    Chardev parent;
+
+    bool right;
+    bool attached;
+    bool trace;
+    uint32_t buttons; /* right | shared << 8 | left << 16 */
+    uint16_t stick_x, stick_y;
+    uint8_t battery; /* 0 (empty) .. 4 (full) */
+    uint8_t mac[6];
+    uint8_t host_mac[6]; /* from Bluetooth pairing, least significant first */
+    uint8_t ltk[16];
+    uint8_t *spi;
+    uint8_t timer;
+    qemu_irq detect_n;
+
+    uint8_t rx[JC_MAX_FRAME];
+    size_t rx_len;
+    GByteArray *tx;
+    /*
+     * Replies wait this long after the request, as from a real Joy-Con:
+     * the console only expects them once it has finished transmitting.
+     */
+    uint32_t reply_delay_us;
+    QEMUTimer *reply_timer;
+    bool reply_due;
+};
+
+static uint8_t jc_crc8(const uint8_t *buf, size_t len)
+{
+    uint8_t crc = 0;
+
+    for (size_t i = 0; i < len; i++) {
+        crc ^= buf[i];
+        for (int b = 0; b < 8; b++) {
+            crc = crc & 0x80 ? (crc << 1) ^ 0x8D : crc << 1;
+        }
+    }
+    return crc;
+}
+
+static void jc_dump(NxJoyconState *s, const char *dir, const uint8_t *buf,
+                    size_t len)
+{
+    g_autoptr(GString) line = g_string_new(NULL);
+
+    if (!s->trace) {
+        return;
+    }
+    for (size_t i = 0; i < len; i++) {
+        g_string_append_printf(line, " %02x", buf[i]);
+    }
+    qemu_log("%" PRId64 " joycon-%s %s%s\n", qemu_clock_get_us(QEMU_CLOCK_VIRTUAL),
+             s->right ? "right" : "left", dir, line->str);
+}
+
+static void jc_flush(NxJoyconState *s)
+{
+    Chardev *chr = CHARDEV(s);
+
+    if (!s->reply_due) {
+        return;
+    }
+    while (s->tx->len) {
+        int n = qemu_chr_be_can_write(chr);
+
+        if (n <= 0) {
+            return;
+        }
+        n = MIN(n, s->tx->len);
+        qemu_chr_be_write(chr, s->tx->data, n);
+        g_byte_array_remove_range(s->tx, 0, n);
+    }
+}
+
+static void jc_send_frame(NxJoyconState *s, uint8_t cmd, const uint8_t data[5],
+                          const uint8_t *payload, size_t len)
+{
+    uint8_t hdr[JC_HDR_SIZE] = { 0x19, 0x81, 0x03 };
+
+    hdr[3] = (len + 7) & 0xFF;
+    hdr[4] = (len + 7) >> 8;
+    hdr[5] = cmd;
+    memcpy(&hdr[6], data, 5);
+    hdr[10] = jc_crc8(payload, len);
+    hdr[11] = jc_crc8(&hdr[5], 6);
+
+    jc_dump(s, "<-", hdr, sizeof(hdr));
+    jc_dump(s, "  ", payload, len);
+    g_byte_array_append(s->tx, hdr, sizeof(hdr));
+    g_byte_array_append(s->tx, payload, len);
+    s->reply_due = false;
+    timer_mod(s->reply_timer,
+              qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + s->reply_delay_us);
+}
+
+static void jc_reply_due(void *opaque)
+{
+    NxJoyconState *s = opaque;
+
+    s->reply_due = true;
+    jc_flush(s);
+}
+
+static void jc_send_wired_ack(NxJoyconState *s, uint8_t command,
+                              const uint8_t *payload, size_t len)
+{
+    uint8_t data[5] = { command, len & 0xFF, len >> 8 };
+
+    jc_send_frame(s, JC_CMD_WIRED_ACK, data, payload, len);
+}
+
+static void jc_send_report(NxJoyconState *s, const uint8_t *report, size_t len)
+{
+    uint8_t data[5] = { 0, len & 0xFF, len >> 8 };
+
+    jc_send_frame(s, JC_CMD_HID, data, report, len);
+}
+
+static void jc_pack_stick(uint8_t *out, uint16_t x, uint16_t y)
+{
+    out[0] = x & 0xFF;
+    out[1] = (x >> 8) | (y & 0xF) << 4;
+    out[2] = y >> 4;
+}
+
+/* The input report header shared by all report ids. */
+static void jc_report_header(NxJoyconState *s, uint8_t *r, uint8_t id)
+{
+    /* Only the buttons on this side. */
+    uint32_t mask = s->right ? 0x0056FF : 0xFF2900;
+    uint32_t buttons = s->buttons & mask;
+
+    r[0] = id;
+    r[1] = s->timer++;
+    /* Battery level * 2, charging from the rail; Joy-Con, powered. */
+    r[2] = (MIN(s->battery, 4) * 2 + 1) << 4 | 0x0F;
+    r[3] = buttons;
+    r[4] = buttons >> 8;
+    r[5] = buttons >> 16;
+    if (s->right) {
+        jc_pack_stick(&r[9], s->stick_x, s->stick_y);
+    } else {
+        jc_pack_stick(&r[6], s->stick_x, s->stick_y);
+    }
+    r[12] = 0x80; /* vibrator input report */
+}
+
+static void jc_send_input(NxJoyconState *s)
+{
+    uint8_t r[JC_REPORT_SIZE] = {};
+
+    jc_report_header(s, r, 0x30);
+    /* Three IMU samples at rest: 1 g on the accelerometer's Z axis. */
+    for (int i = 0; i < 3; i++) {
+        stw_le_p(&r[13 + i * 12 + 4], 4096);
+    }
+    jc_send_report(s, r, sizeof(r));
+}
+
+static void jc_send_subcmd_reply(NxJoyconState *s, uint8_t subcmd, uint8_t ack,
+                                 const uint8_t *data, size_t len)
+{
+    uint8_t r[JC_REPORT_SIZE] = {};
+
+    jc_report_header(s, r, 0x21);
+    r[13] = ack;
+    r[14] = subcmd;
+    memcpy(&r[15], data, MIN(len, sizeof(r) - 15));
+    jc_send_report(s, r, sizeof(r));
+}
+
+/*
+ * Bluetooth pairing over the rail: the console sends its address, class
+ * and name (step 1), asks for the link key (2), and has the pairing saved
+ * (3), which goes to the first pairing slot of the SPI flash.
+ */
+static void jc_pairing(NxJoyconState *s, const uint8_t *d, size_t len)
+{
+    uint8_t out[34] = {};
+    uint8_t *slot = &s->spi[SPI_PAIRING];
+    uint16_t sum = 0;
+
+    out[0] = len ? d[0] : 0;
+    switch (out[0]) {
+    case 0x01:
+        if (len >= 7) {
+            memcpy(s->host_mac, &d[1], 6);
+        }
+        for (int i = 0; i < 6; i++) {
+            out[1 + i] = s->mac[5 - i];
+        }
+        memcpy(&out[7], "\x08\x25\x00", 3); /* class: gamepad */
+        pstrcpy((char *)&out[10], 20, s->right ? "Joy-Con (R)" : "Joy-Con (L)");
+        jc_send_subcmd_reply(s, 0x01, 0x81, out, 30);
+        return;
+    case 0x02:
+        for (int i = 0; i < 16; i++) {
+            out[1 + i] = s->ltk[i] ^ 0xAA;
+        }
+        jc_send_subcmd_reply(s, 0x01, 0x81, out, 17);
+        return;
+    case 0x03:
+        /* magic, size, checksum, host address, link key (as hekate reads) */
+        memset(slot, 0, 0x26);
+        slot[0] = 0x95;
+        slot[1] = 0x22;
+        memcpy(&slot[4], s->host_mac, 6);
+        for (int i = 0; i < 16; i++) {
+            slot[10 + i] = s->ltk[15 - i];
+        }
+        for (int i = 4; i < 0x26; i++) {
+            sum += slot[i];
+        }
+        slot[2] = (sum + 0x68) ^ 0x55;
+        jc_send_subcmd_reply(s, 0x01, 0x81, out, 1);
+        return;
+    default:
+        qemu_log_mask(LOG_UNIMP, "joycon: unhandled pairing step 0x%02x\n", out[0]);
+        jc_send_subcmd_reply(s, 0x01, 0x80, out, 1);
+        return;
+    }
+}
+
+static void jc_subcmd(NxJoyconState *s, uint8_t subcmd, const uint8_t *d,
+                      size_t len)
+{
+    uint8_t out[34] = {};
+    uint32_t addr;
+    uint8_t size;
+
+    switch (subcmd) {
+    case 0x01: /* Bluetooth pairing */
+        jc_pairing(s, d, len);
+        return;
+    case 0x02: /* device info */
+        out[0] = 0x04; /* firmware 4.33 */
+        out[1] = 0x33;
+        out[2] = s->right ? 0x02 : 0x01;
+        out[3] = 0x02;
+        memcpy(&out[4], s->mac, 6);
+        out[10] = 0x01;
+        out[11] = s->spi[SPI_COLOR_INFO] == 0x01 ? 0x01 : 0x02;
+        jc_send_subcmd_reply(s, subcmd, 0x82, out, 12);
+        return;
+    case 0x04: /* trigger buttons elapsed time */
+        jc_send_subcmd_reply(s, subcmd, 0x83, out, 14);
+        return;
+    case 0x10: /* SPI flash read */
+        if (len < 5) {
+            break;
+        }
+        addr = ldl_le_p(d);
+        size = MIN(d[4], 0x1D);
+        memcpy(out, d, 5);
+        out[4] = size;
+        if (addr < JC_SPI_SIZE && size <= JC_SPI_SIZE - addr) {
+            memcpy(&out[5], &s->spi[addr], size);
+        }
+        jc_send_subcmd_reply(s, subcmd, 0x90, out, 5 + size);
+        return;
+    case 0x11: /* SPI flash write, kept in memory */
+        if (len >= 5) {
+            addr = ldl_le_p(d);
+            size = MIN(d[4], len - 5);
+            if (addr < JC_SPI_SIZE && size <= JC_SPI_SIZE - addr) {
+                memcpy(&s->spi[addr], &d[5], size);
+            }
+        }
+        jc_send_subcmd_reply(s, subcmd, 0x80, out, 1);
+        return;
+    case 0x12: /* SPI sector erase */
+        if (len >= 4) {
+            addr = ldl_le_p(d) & ~0xFFFu;
+            if (addr < JC_SPI_SIZE) {
+                memset(&s->spi[addr], 0xFF, 0x1000);
+            }
+        }
+        jc_send_subcmd_reply(s, subcmd, 0x80, out, 1);
+        return;
+    case 0x43: /* read IMU registers */
+        out[0] = len > 0 ? d[0] : 0;
+        out[1] = len > 1 ? d[1] : 0;
+        jc_send_subcmd_reply(s, subcmd, 0xC0, out, 2 + MIN(out[1], 32));
+        return;
+    case 0x03: /* set input report mode */
+    case 0x08: /* shipment low power state */
+    case 0x22: /* MCU resume */
+    case 0x30: /* player lights */
+    case 0x38: /* HOME light */
+    case 0x40: /* enable IMU */
+    case 0x41: /* IMU sensitivity */
+    case 0x42: /* write IMU register */
+    case 0x48: /* enable vibration */
+        break;
+    default:
+        qemu_log_mask(LOG_UNIMP, "joycon: unhandled subcommand 0x%02x\n", subcmd);
+        break;
+    }
+    jc_send_subcmd_reply(s, subcmd, 0x80, out, 0);
+}
+
+/* An output report from the console. */
+static void jc_hid(NxJoyconState *s, const uint8_t *r, size_t len)
+{
+    if (!len) {
+        return;
+    }
+    switch (r[0]) {
+    case 0x01: /* rumble and subcommand */
+        if (len >= 11) {
+            jc_subcmd(s, r[10], &r[11], len - 11);
+            return;
+        }
+        break;
+    case 0x10: /* rumble only */
+    case 0x1F: /* input report request */
+        break;
+    default:
+        qemu_log_mask(LOG_UNIMP, "joycon: unhandled output report 0x%02x\n", r[0]);
+        break;
+    }
+    jc_send_input(s);
+}
+
+static void jc_wired(NxJoyconState *s, uint8_t command, const uint8_t *p,
+                     size_t len)
+{
+    uint8_t info[8] = {};
+
+    switch (command) {
+    case JC_WIRED_GET_INFO:
+        /* Device type and the MAC, least significant byte first. */
+        info[0] = s->right ? 0x02 : 0x01;
+        for (int i = 0; i < 6; i++) {
+            info[1 + i] = s->mac[5 - i];
+        }
+        jc_send_wired_ack(s, command, info, sizeof(info));
+        return;
+    case 0x10: /* HID connect */
+    case 0x11: /* HID disconnect */
+    case 0x12: /* HID report rate */
+    case 0x20: /* baud rate */
+        break;
+    default:
+        qemu_log_mask(LOG_UNIMP, "joycon: unhandled wired command 0x%02x\n", command);
+        break;
+    }
+    jc_send_wired_ack(s, command, NULL, 0);
+}
+
+static void jc_frame(NxJoyconState *s, const uint8_t *f, size_t len)
+{
+    static const uint8_t handshake[5] = { 0x02, 0x02, 0x7D, 0x00, 0x00 };
+    const uint8_t *payload = f + JC_HDR_SIZE;
+    size_t plen = len - JC_HDR_SIZE;
+
+    jc_dump(s, "->", f, len);
+    switch (f[5]) {
+    case JC_CMD_HANDSHAKE:
+        jc_send_frame(s, JC_CMD_HANDSHAKE, handshake, NULL, 0);
+        break;
+    case JC_CMD_WIRED:
+        jc_wired(s, f[6], payload, plen);
+        break;
+    case JC_CMD_HID:
+        jc_hid(s, payload, MIN(plen, (size_t)(f[7] | f[8] << 8)));
+        break;
+    default:
+        qemu_log_mask(LOG_UNIMP, "joycon: unhandled frame 0x%02x\n", f[5]);
+        break;
+    }
+}
+
+static int jc_chr_write(Chardev *chr, const uint8_t *buf, int len)
+{
+    NxJoyconState *s = CHARDEV_NX_JOYCON(chr);
+
+    if (!s->attached) {
+        return len;
+    }
+    for (int i = 0; i < len; i++) {
+        size_t size;
+
+        if (s->rx_len == sizeof(s->rx)) {
+            s->rx_len = 0;
+        }
+        s->rx[s->rx_len++] = buf[i];
+
+        /* Skip to a frame header (past the A1 A2 A3 A4 wake-up). */
+        if ((s->rx_len == 1 && s->rx[0] != 0x19) ||
+            (s->rx_len == 2 && s->rx[1] != 0x01) ||
+            (s->rx_len == 3 && s->rx[2] != 0x03)) {
+            jc_dump(s, "-> junk", s->rx, s->rx_len);
+            s->rx_len = 0;
+            continue;
+        }
+        if (s->rx_len < 5) {
+            continue;
+        }
+        size = 5 + (s->rx[3] | s->rx[4] << 8);
+        if (size < JC_HDR_SIZE || size > sizeof(s->rx)) {
+            s->rx_len = 0;
+            continue;
+        }
+        if (s->rx_len == size) {
+            jc_frame(s, s->rx, size);
+            s->rx_len = 0;
+        }
+    }
+    return len;
+}
+
+static void jc_chr_accept_input(Chardev *chr)
+{
+    jc_flush(CHARDEV_NX_JOYCON(chr));
+}
+
+static void jc_update_detect(NxJoyconState *s)
+{
+    qemu_set_irq(s->detect_n, !s->attached);
+}
+
+static void jc_reset(void *opaque)
+{
+    NxJoyconState *s = opaque;
+
+    s->rx_len = 0;
+    g_byte_array_set_size(s->tx, 0);
+    timer_del(s->reply_timer);
+    jc_update_detect(s);
+}
+
+void nx_joycon_connect_detect(Chardev *chr, qemu_irq detect_n)
+{
+    NxJoyconState *s = CHARDEV_NX_JOYCON(chr);
+
+    s->detect_n = detect_n;
+    jc_update_detect(s);
+}
+
+/* An SPI image like a factory one, for when there is no dump. */
+static void jc_make_spi(NxJoyconState *s)
+{
+    static const uint8_t stick_params[18] = {
+        0x0F, 0x30, 0x61, 0x96, 0x30, 0xF3, 0xD4, 0x14, 0x54,
+        0x41, 0x15, 0x54, 0xC7, 0x79, 0x9C, 0x33, 0x36, 0x63,
+    };
+    uint8_t *spi = s->spi;
+    uint8_t *cal = &spi[SPI_STICK_CAL + (s->right ? 9 : 0)];
+
+    memset(spi, 0xFF, JC_SPI_SIZE);
+    spi[SPI_DEVICE_TYPE] = s->right ? 0x02 : 0x01;
+    spi[SPI_COLOR_INFO] = 0x01;
+    memset(&spi[SPI_IMU_CAL], 0, 24);
+    for (int i = 0; i < 3; i++) {
+        stw_le_p(&spi[SPI_IMU_CAL + 6 + i * 2], 0x4000);  /* accel 1 g */
+        stw_le_p(&spi[SPI_IMU_CAL + 18 + i * 2], 0x343B); /* gyro scale */
+    }
+    /* Stick center 0x800, travel 0x600 each way; the left stick stores
+     * max, center, min, the right center, min, max. */
+    if (s->right) {
+        jc_pack_stick(cal, 0x800, 0x800);
+        jc_pack_stick(cal + 3, 0x600, 0x600);
+        jc_pack_stick(cal + 6, 0x600, 0x600);
+    } else {
+        jc_pack_stick(cal, 0x600, 0x600);
+        jc_pack_stick(cal + 3, 0x800, 0x800);
+        jc_pack_stick(cal + 6, 0x600, 0x600);
+    }
+    /* Neon blue left, neon red right; dark buttons. */
+    if (s->right) {
+        memcpy(&spi[SPI_COLORS], "\xFF\x3C\x28\x1E\x0A\x0A", 6);
+    } else {
+        memcpy(&spi[SPI_COLORS], "\x0A\xB9\xE6\x00\x1E\x1E", 6);
+    }
+    memset(&spi[SPI_IMU_PARAMS], 0, 6);
+    memcpy(&spi[SPI_STICK_PARAMS + (s->right ? 18 : 0)], stick_params,
+           sizeof(stick_params));
+}
+
+Chardev *nx_joycon_new(const char *id, bool right, const char *spi_file,
+                       Error **errp)
+{
+    Chardev *chr = qemu_chardev_new(id, TYPE_CHARDEV_NX_JOYCON, NULL, NULL, errp);
+    NxJoyconState *s;
+
+    if (!chr) {
+        return NULL;
+    }
+    s = CHARDEV_NX_JOYCON(chr);
+    s->right = right;
+    /* Nintendo's OUI. */
+    memcpy(s->mac, "\x98\xB6\xE9\x00\x00\x00", 6);
+    s->mac[5] = right ? 0x02 : 0x01;
+    for (int i = 0; i < 16; i++) {
+        s->ltk[i] = 0x10 * right + i;
+    }
+
+    if (spi_file) {
+        g_autofree gchar *data = NULL;
+        gsize size;
+        GError *gerr = NULL;
+
+        if (!g_file_get_contents(spi_file, &data, &size, &gerr)) {
+            error_setg(errp, "joycon: %s", gerr->message);
+            g_error_free(gerr);
+            object_unparent(OBJECT(chr));
+            return NULL;
+        }
+        if (size != JC_SPI_SIZE) {
+            error_setg(errp, "joycon: %s is not a %u byte SPI flash dump",
+                       spi_file, JC_SPI_SIZE);
+            object_unparent(OBJECT(chr));
+            return NULL;
+        }
+        memcpy(s->spi, data, JC_SPI_SIZE);
+    } else {
+        jc_make_spi(s);
+    }
+    qemu_register_reset(jc_reset, s);
+    return chr;
+}
+
+static void jc_get_u16(Object *obj, Visitor *v, const char *name,
+                       void *opaque, Error **errp)
+{
+    visit_type_uint16(v, name, opaque, errp);
+}
+
+static void jc_set_stick(Object *obj, Visitor *v, const char *name,
+                         void *opaque, Error **errp)
+{
+    uint16_t value;
+
+    if (!visit_type_uint16(v, name, &value, errp)) {
+        return;
+    }
+    if (value > 0xFFF) {
+        error_setg(errp, "%s must be at most 4095", name);
+        return;
+    }
+    *(uint16_t *)opaque = value;
+}
+
+static bool jc_get_attached(Object *obj, Error **errp)
+{
+    return CHARDEV_NX_JOYCON(obj)->attached;
+}
+
+static void jc_set_attached(Object *obj, bool value, Error **errp)
+{
+    NxJoyconState *s = CHARDEV_NX_JOYCON(obj);
+
+    s->attached = value;
+    s->rx_len = 0;
+    if (!value) {
+        g_byte_array_set_size(s->tx, 0);
+        timer_del(s->reply_timer);
+    }
+    jc_update_detect(s);
+}
+
+static bool jc_get_trace(Object *obj, Error **errp)
+{
+    return CHARDEV_NX_JOYCON(obj)->trace;
+}
+
+static void jc_set_trace(Object *obj, bool value, Error **errp)
+{
+    CHARDEV_NX_JOYCON(obj)->trace = value;
+}
+
+static char *jc_get_side(Object *obj, Error **errp)
+{
+    return g_strdup(CHARDEV_NX_JOYCON(obj)->right ? "right" : "left");
+}
+
+static void jc_init(Object *obj)
+{
+    NxJoyconState *s = CHARDEV_NX_JOYCON(obj);
+
+    s->attached = true;
+    s->battery = 4;
+    s->stick_x = s->stick_y = 0x800;
+    s->spi = g_malloc(JC_SPI_SIZE);
+    s->tx = g_byte_array_new();
+    s->reply_delay_us = 1000;
+    s->reply_timer = timer_new_us(QEMU_CLOCK_VIRTUAL, jc_reply_due, s);
+
+    object_property_add_bool(obj, "attached", jc_get_attached, jc_set_attached);
+    object_property_add_bool(obj, "trace", jc_get_trace, jc_set_trace);
+    object_property_add_str(obj, "side", jc_get_side, NULL);
+    object_property_add_uint32_ptr(obj, "buttons", &s->buttons,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint8_ptr(obj, "battery", &s->battery,
+                                  OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "reply-delay-us", &s->reply_delay_us,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add(obj, "stick-x", "uint16", jc_get_u16, jc_set_stick,
+                        NULL, &s->stick_x);
+    object_property_add(obj, "stick-y", "uint16", jc_get_u16, jc_set_stick,
+                        NULL, &s->stick_y);
+}
+
+static void jc_finalize(Object *obj)
+{
+    NxJoyconState *s = CHARDEV_NX_JOYCON(obj);
+
+    qemu_unregister_reset(jc_reset, s);
+    timer_free(s->reply_timer);
+    g_free(s->spi);
+    g_byte_array_free(s->tx, true);
+}
+
+static void jc_class_init(ObjectClass *oc, void *data)
+{
+    ChardevClass *cc = CHARDEV_CLASS(oc);
+
+    cc->chr_write = jc_chr_write;
+    cc->chr_accept_input = jc_chr_accept_input;
+}
+
+static const TypeInfo jc_info = {
+    .name = TYPE_CHARDEV_NX_JOYCON,
+    .parent = TYPE_CHARDEV,
+    .instance_size = sizeof(NxJoyconState),
+    .instance_init = jc_init,
+    .instance_finalize = jc_finalize,
+    .class_init = jc_class_init,
+};
+
+static void jc_register_types(void)
+{
+    type_register_static(&jc_info);
+}
+
+type_init(jc_register_types)

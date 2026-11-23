@@ -54,8 +54,6 @@
 
 #include "hw/hw.h"
 #include "net/net.h"
-#include "hw/input/stellaris_gamepad.h"
-#include "qapi/qapi-types-ui.h"
 
 #include "ahb/host1x/modules/tsec/tsec.h"
 #include "apb/uart/uart.h"
@@ -625,6 +623,7 @@ static void* tegra_init_pmic(I2CBus *bus, uint8_t addr, uint32_t version)
 
 static void __tegrax1_init(MachineState *machine)
 {
+    DeviceState *tegra_buttons_dev;
     MemoryRegion *cop_sysmem = g_new0(MemoryRegion, 1);
     MemoryRegion *ape_sysmem = g_new0(MemoryRegion, 1);
     //AddressSpace *cop_as = g_new0(AddressSpace, 1);
@@ -949,27 +948,14 @@ static void __tegrax1_init(MachineState *machine)
     object_property_set_int(OBJECT(tegra_gpios_dev), "reset-value-bank6-port0",
                             BIT(0), &error_abort);
 
-    /* The volume up/down keys press the (active-low) volume buttons. */
-    {
-        static const int button_keycodes[] = {
-            Q_KEY_CODE_VOLUMEUP, Q_KEY_CODE_VOLUMEDOWN,
-        };
-        static const int button_gpios[] = { TEGRA_GPIO_PX6, TEGRA_GPIO_PX7 };
-        QList *keycodes = qlist_new();
-        DeviceState *buttons = qdev_new(TYPE_STELLARIS_GAMEPAD);
-
-        object_property_add_child(OBJECT(machine), "buttons", OBJECT(buttons));
-        for (int i = 0; i < ARRAY_SIZE(button_keycodes); i++) {
-            qlist_append_int(keycodes, button_keycodes[i]);
-        }
-        qdev_prop_set_array(buttons, "keycodes", keycodes);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(buttons), &error_fatal);
-        for (int i = 0; i < ARRAY_SIZE(button_gpios); i++) {
-            qdev_connect_gpio_out(buttons, i,
-                                  qemu_irq_invert(qdev_get_gpio_in(tegra_gpios_dev,
-                                                                   button_gpios[i])));
-        }
-    }
+    /* The buttons on the console; the power button is wired to the PMIC. */
+    tegra_buttons_dev = qdev_new("nx-buttons");
+    object_property_add_child(OBJECT(machine), "buttons", OBJECT(tegra_buttons_dev));
+    qdev_realize_and_unref(tegra_buttons_dev, NULL, &error_fatal);
+    qdev_connect_gpio_out_named(tegra_buttons_dev, "vol-up-n", 0,
+                                qdev_get_gpio_in(tegra_gpios_dev, TEGRA_GPIO_PX6));
+    qdev_connect_gpio_out_named(tegra_buttons_dev, "vol-down-n", 0,
+                                qdev_get_gpio_in(tegra_gpios_dev, TEGRA_GPIO_PX7));
 
     /* Power managment controller */
     tegra_pmc_dev = tegra_init_obj_simple(TEGRA_PMC_BASE, NULL, "tegra.pmc", true);
@@ -1220,6 +1206,10 @@ static void __tegrax1_init(MachineState *machine)
 
     /* Max77620Pmic */
     tegra_i2c_pmic_dev = tegra_init_pmic(tegra_i2c_get_bus(tegra_idc5_dev), 0x3C, pmic_version);
+    /* Its interrupt is PWR_INT_N, EN0 the power button. */
+    qdev_connect_gpio_out_named(DEVICE(tegra_i2c_pmic_dev), "irq", 0, DIRQ(INT_PMU_EXT));
+    qdev_connect_gpio_out_named(tegra_buttons_dev, "power", 0,
+                                qdev_get_gpio_in_named(DEVICE(tegra_i2c_pmic_dev), "en0", 0));
 
     /* Max77621Cpu */
     tegra_i2c_subpmic_devs[0] = tegra_init_pmic(tegra_i2c_get_bus(tegra_idc5_dev), 0x1B, pmic_version);

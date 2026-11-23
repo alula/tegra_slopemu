@@ -76,6 +76,7 @@ arm_ss.add(files(
 
   'dummyio/dummyio.c',
   'bm92t36/bm92t36.c',
+  'buttons/buttons.c',
   'dummyi2c/dummyi2c.c',
 
   'ahb/host1x/core/cdma/cdma.c',

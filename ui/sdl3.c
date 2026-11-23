@@ -15,6 +15,9 @@
 #include "sysemu/runstate.h"
 #include "sysemu/runstate-action.h"
 #include "sysemu/sysemu.h"
+#include "qapi/qmp/qdict.h"
+#include "qapi/qmp/qjson.h"
+#include "monitor/monitor-internal.h"
 
 #include "sdl3-gui.h"
 
@@ -36,7 +39,6 @@ static Sdl3GuiConsole *sdl3_gui_consoles;
 static int sdl3_num_consoles;
 static int sdl3_active;
 static bool sdl3_fullscreen;
-static bool sdl3_vol_up, sdl3_vol_down;
 
 static Sdl3Console *sdl3_active_console(void)
 {
@@ -236,14 +238,27 @@ static void sdl3_handle_event(const SDL_Event *ev)
     }
 }
 
-static void sdl3_set_button(QKeyCode qcode, bool *held, bool down)
+char *sdl3_qmp(const char *json)
 {
-    if (*held == down) {
-        return;
+    Error *err = NULL;
+    QObject *req = qobject_from_json(json, &err);
+    QDict *rsp;
+    GString *out;
+
+    if (!req) {
+        rsp = qmp_error_response(err);
+    } else {
+        rsp = qmp_dispatch(&qmp_commands, req, false, NULL);
+        qobject_unref(req);
     }
-    *held = down;
-    qemu_input_event_send_key_qcode(NULL, qcode, down);
-    qemu_input_event_sync();
+    out = qobject_to_json(QOBJECT(rsp));
+    qobject_unref(rsp);
+    return g_string_free(out, false);
+}
+
+void sdl3_qmp_free(char *response)
+{
+    g_free(response);
 }
 
 static void sdl3_frame(void)
@@ -283,8 +298,6 @@ static void sdl3_frame(void)
     if (actions.toggle_fullscreen) {
         sdl3_set_fullscreen(!sdl3_fullscreen);
     }
-    sdl3_set_button(Q_KEY_CODE_VOLUMEUP, &sdl3_vol_up, actions.vol_up);
-    sdl3_set_button(Q_KEY_CODE_VOLUMEDOWN, &sdl3_vol_down, actions.vol_down);
 
     /* Text consoles take text input events, graphic ones raw keys. */
     text = sdl3_gui_wants_text_input() ||

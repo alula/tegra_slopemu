@@ -37,9 +37,14 @@ typedef struct Sdl3GuiActions {
     bool reset;
     bool quit;
     bool toggle_fullscreen;
-    bool vol_up;   /* held */
-    bool vol_down; /* held */
 } Sdl3GuiActions;
+
+/*
+ * Run a QMP command, given as JSON, as a QMP client would. Returns the
+ * JSON response; free it with sdl3_qmp_free().
+ */
+char *sdl3_qmp(const char *json);
+void sdl3_qmp_free(char *response);
 
 void sdl3_gui_init(SDL_Window *window, SDL_Renderer *renderer);
 void sdl3_gui_shutdown(void);

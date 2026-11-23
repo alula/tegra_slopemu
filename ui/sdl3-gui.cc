@@ -15,6 +15,8 @@
 #include "imgui_internal.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
+#include "sdl3-qom.h"
+#include "sdl3-switch.h"
 
 namespace {
 
@@ -22,15 +24,8 @@ SDL_Window *gui_window;
 SDL_Renderer *gui_renderer;
 bool show_tabs = true;
 bool show_status = true;
-bool show_buttons;
 bool integer_scaling;
-
-/* A button that reports whether it is held down. */
-bool hold_button(const char *label, const ImVec2 &size)
-{
-    ImGui::Button(label, size);
-    return ImGui::IsItemActive();
-}
+bool show_qom;
 
 void menu_bar(const Sdl3GuiState *state, Sdl3GuiActions *actions)
 {
@@ -57,6 +52,7 @@ void menu_bar(const Sdl3GuiState *state, Sdl3GuiActions *actions)
         ImGui::MenuItem("Integer scaling", nullptr, &integer_scaling);
         ImGui::MenuItem("Console tabs", nullptr, &show_tabs);
         ImGui::MenuItem("Status bar", nullptr, &show_status);
+        ImGui::MenuItem("QOM explorer", nullptr, &show_qom);
         ImGui::Separator();
         for (int i = 0; i < state->num_consoles; i++) {
             ImGui::PushID(i);
@@ -67,10 +63,7 @@ void menu_bar(const Sdl3GuiState *state, Sdl3GuiActions *actions)
         }
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Input")) {
-        ImGui::MenuItem("Buttons", nullptr, &show_buttons);
-        ImGui::EndMenu();
-    }
+    sdl3_switch_menu();
     ImGui::EndMainMenuBar();
 }
 
@@ -135,23 +128,6 @@ void status_bar(const Sdl3GuiState *state)
             ImGui::Text("%.0f FPS", ImGui::GetIO().Framerate);
             ImGui::EndMenuBar();
         }
-    }
-    ImGui::End();
-}
-
-void buttons_window(Sdl3GuiActions *actions)
-{
-    if (!show_buttons) {
-        return;
-    }
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetWorkCenter(), ImGuiCond_FirstUseEver,
-                            ImVec2(0.5f, 0.5f));
-    if (ImGui::Begin("Buttons", &show_buttons,
-                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
-        ImVec2 size(ImGui::GetFontSize() * 5, 0);
-        actions->vol_up = hold_button("Vol +", size);
-        ImGui::SameLine();
-        actions->vol_down = hold_button("Vol -", size);
     }
     ImGui::End();
 }
@@ -286,7 +262,8 @@ void sdl3_gui_frame(const Sdl3GuiState *state, Sdl3GuiActions *actions)
     if (show_status && !state->fullscreen) {
         status_bar(state);
     }
-    buttons_window(actions);
+    sdl3_switch_windows();
+    sdl3_qom_window(&show_qom);
 
     /* The menus overlay the screen in fullscreen instead of shrinking it. */
     ImGuiViewportP *viewport = (ImGuiViewportP *)ImGui::GetMainViewport();

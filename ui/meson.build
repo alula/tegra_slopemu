@@ -137,7 +137,8 @@ endif
 
 if sdl3.found()
   sdl3_ss = ss.source_set()
-  sdl3_ss.add(sdl3, imgui, pixman, glib, files('sdl3.c', 'sdl3-gui.cc'))
+  sdl3_ss.add(sdl3, imgui, pixman, glib, files('sdl3.c', 'sdl3-gui.cc', 'sdl3-qmp.cc',
+                                         'sdl3-qom.cc', 'sdl3-switch.cc'))
   ui_modules += {'sdl3' : sdl3_ss}
 endif
 

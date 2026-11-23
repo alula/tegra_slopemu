@@ -232,8 +232,10 @@ static void jc_send_subcmd_reply(NxJoyconState *s, uint8_t subcmd, uint8_t ack,
 
 /*
  * Bluetooth pairing over the rail: the console sends its address, class
- * and name (step 1), asks for the link key (2), and has the pairing saved
- * (3), which goes to the first pairing slot of the SPI flash.
+ * and name (step 1, or 4 to pair again a Joy-Con it already knows, which
+ * is answered the same way), asks for the link key (2), and has the
+ * pairing saved (3), which goes to the first pairing slot of the SPI flash.
+ * Replies use ack 0x81 throughout: HOS aborts on an 0x80 ack here.
  */
 static void jc_pairing(NxJoyconState *s, const uint8_t *d, size_t len)
 {
@@ -244,6 +246,8 @@ static void jc_pairing(NxJoyconState *s, const uint8_t *d, size_t len)
     out[0] = len ? d[0] : 0;
     switch (out[0]) {
     case 0x01:
+    case 0x04:
+        out[0] = 0x01;
         if (len >= 7) {
             memcpy(s->host_mac, &d[1], 6);
         }
@@ -277,7 +281,7 @@ static void jc_pairing(NxJoyconState *s, const uint8_t *d, size_t len)
         return;
     default:
         qemu_log_mask(LOG_UNIMP, "joycon: unhandled pairing step 0x%02x\n", out[0]);
-        jc_send_subcmd_reply(s, 0x01, 0x80, out, 1);
+        jc_send_subcmd_reply(s, 0x01, 0x81, out, 1);
         return;
     }
 }

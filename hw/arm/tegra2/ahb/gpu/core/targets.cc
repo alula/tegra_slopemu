@@ -68,18 +68,16 @@ bool RenderTargetCache::sync(Entry &e, bool overwrite)
         return false;
     }
     if (overwrite) {
-        core_.upload_target(e.id, e.format, s.width, s.height, nullptr);
+        core_.upload_target(e.id, e.format, s, nullptr);
     } else if (!e.synced || seq > e.seq) {
         SurfaceWindow window;
-        std::vector<uint8_t> pixels;
         busy_ = true;
         const bool loaded = window.load(*e.memory, s, s.width * s.bytes_per_pixel, 0, s.height);
         busy_ = false;
         if (!loaded) {
             return false;
         }
-        window_to_linear(window, pixels);
-        core_.upload_target(e.id, e.format, s.width, s.height, pixels.data());
+        core_.upload_target(e.id, e.format, s, &window.raw());
     }
     e.synced = true;
     e.seq = seq;
@@ -102,15 +100,13 @@ void RenderTargetCache::write_back(Entry &e)
         return;
     }
     e.dirty = false;
-    std::vector<uint8_t> pixels;
     SurfaceWindow window;
     const Surface &s = e.surface;
     busy_ = true;
-    const bool ok = core_.read_target(e.id, pixels) &&
-                    window.load(*e.memory, s, s.width * s.bytes_per_pixel, 0, s.height,
-                                !s.covers_all_bytes());
+    const bool ok = window.load(*e.memory, s, s.width * s.bytes_per_pixel, 0, s.height,
+                                !s.covers_all_bytes()) &&
+                    core_.read_target(e.id, s, window.raw());
     if (ok) {
-        linear_to_window(pixels, window);
         window.store(*e.memory);
         /* Our own write: memory now matches. */
         e.memory->write_seq(e.begin, e.end - e.begin, e.seq);

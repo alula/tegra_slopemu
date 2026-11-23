@@ -601,18 +601,24 @@ private:
                 return;
             }
         }
+        if (!format->astc) {
+            /* The renderer converts the layout. */
+            t.layout = s;
+            t.layer_bytes = windows[0].raw().size();
+            for (const SurfaceWindow &window : windows) {
+                t.data.insert(t.data.end(), window.raw().begin(), window.raw().end());
+            }
+            return;
+        }
         std::vector<uint8_t> layer_data;
+        t.linear = true;
         for (SurfaceWindow &window : windows) {
             window_to_linear(window, layer_data);
-            if (format->astc) {
-                const size_t offset = t.data.size();
-                t.data.resize(offset + size_t(t.tic.width()) * t.tic.height() * 4);
-                Tegra::Texture::ASTC::Decompress(
-                    layer_data, t.tic.width(), t.tic.height(), 1, format->block_width,
-                    format->block_height, std::span(t.data).subspan(offset));
-            } else {
-                t.data.insert(t.data.end(), layer_data.begin(), layer_data.end());
-            }
+            const size_t offset = t.data.size();
+            t.data.resize(offset + size_t(t.tic.width()) * t.tic.height() * 4);
+            Tegra::Texture::ASTC::Decompress(
+                layer_data, t.tic.width(), t.tic.height(), 1, format->block_width,
+                format->block_height, std::span(t.data).subspan(offset));
         }
     }
 

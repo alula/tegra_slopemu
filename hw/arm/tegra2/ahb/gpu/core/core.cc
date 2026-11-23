@@ -79,23 +79,23 @@ bool Core::draw(DrawInput &input)
 }
 
 /* Without a renderer there are no targets: supports_target() is false. */
-void Core::upload_target(uint64_t id, uint32_t format, uint32_t width, uint32_t height,
-                         const uint8_t *pixels)
+void Core::upload_target(uint64_t id, uint32_t format, const Surface &surface,
+                         const std::vector<uint8_t> *raw)
 {
 #ifdef TEGRA_GPU_HAVE_GL
-    gl_->run([&] { renderer_->upload_target(id, format, width, height, pixels); });
+    gl_->run([&] { renderer_->upload_target(id, format, surface, raw); });
 #else
-    (void)id, (void)format, (void)width, (void)height, (void)pixels;
+    (void)id, (void)format, (void)surface, (void)raw;
 #endif
 }
 
-bool Core::read_target(uint64_t id, std::vector<uint8_t> &pixels)
+bool Core::read_target(uint64_t id, const Surface &surface, std::vector<uint8_t> &raw)
 {
     bool ok = false;
 #ifdef TEGRA_GPU_HAVE_GL
-    gl_->run([&] { ok = renderer_->read_target(id, pixels); });
+    gl_->run([&] { ok = renderer_->read_target(id, surface, raw); });
 #else
-    (void)id, (void)pixels;
+    (void)id, (void)surface, (void)raw;
 #endif
     return ok;
 }

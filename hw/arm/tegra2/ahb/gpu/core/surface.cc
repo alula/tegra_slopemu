@@ -180,67 +180,21 @@ bool SurfaceWindow::store(GpuMemory &memory) const
     return memory.write(surface_.address + begin_, buf_.data(), buf_.size());
 }
 
-namespace {
-
-/* Copies between a window of a surface and tightly packed rows. */
-template <bool kToLinear, typename Linear>
-void convert_rows(SurfaceWindow &window, Linear *linear)
+void window_to_linear(SurfaceWindow &window, std::vector<uint8_t> &out)
 {
     const Surface &s = window.surface();
     const uint32_t row = s.width * s.bytes_per_pixel;
+    out.resize(size_t(row) * s.height);
     for (uint32_t y = 0; y < s.height; y++) {
-        Linear *line = linear + size_t(y) * row;
+        uint8_t *line = out.data() + size_t(y) * row;
         for (uint32_t xb = 0; xb < row;) {
             const uint32_t n = std::min(s.run_bytes(xb), row - xb);
-            uint8_t *p = window.at(xb, y);
-            if (p) {
-                if constexpr (kToLinear) {
-                    std::memcpy(line + xb, p, n);
-                } else {
-                    std::memcpy(p, line + xb, n);
-                }
+            if (const uint8_t *p = window.at(xb, y)) {
+                std::memcpy(line + xb, p, n);
             }
             xb += n;
         }
     }
-}
-
-} // namespace
-
-void window_to_linear(SurfaceWindow &window, std::vector<uint8_t> &out)
-{
-    const Surface &s = window.surface();
-    out.resize(size_t(s.width) * s.bytes_per_pixel * s.height);
-    convert_rows<true>(window, out.data());
-}
-
-void linear_to_window(const std::vector<uint8_t> &in, SurfaceWindow &window)
-{
-    convert_rows<false>(window, in.data());
-}
-
-bool read_linear(GpuMemory &memory, const Surface &surface, std::vector<uint8_t> &out)
-{
-    SurfaceWindow window;
-    if (!window.load(memory, surface, surface.width * surface.bytes_per_pixel, 0,
-                     surface.height)) {
-        return false;
-    }
-    window_to_linear(window, out);
-    return true;
-}
-
-bool write_linear(GpuMemory &memory, const Surface &surface, const std::vector<uint8_t> &in)
-{
-    SurfaceWindow window;
-    const uint32_t row = surface.width * surface.bytes_per_pixel;
-    /* Unless every byte of the window is written, keep what is in memory. */
-    if (in.size() < size_t(row) * surface.height ||
-        !window.load(memory, surface, row, 0, surface.height, !surface.covers_all_bytes())) {
-        return false;
-    }
-    linear_to_window(in, window);
-    return window.store(memory);
 }
 
 bool fill_surface(GpuMemory &memory, const Surface &s, const Rect &rect, const uint8_t *pixel,

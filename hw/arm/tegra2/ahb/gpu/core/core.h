@@ -48,9 +48,9 @@ public:
     {
         return renderer_ && renderer_->supports_target(format);
     }
-    void upload_target(uint64_t id, uint32_t format, uint32_t width, uint32_t height,
-                       const uint8_t *pixels);
-    bool read_target(uint64_t id, std::vector<uint8_t> &pixels);
+    void upload_target(uint64_t id, uint32_t format, const Surface &surface,
+                       const std::vector<uint8_t> *raw);
+    bool read_target(uint64_t id, const Surface &surface, std::vector<uint8_t> &raw);
     void clear_target(uint64_t id, const TargetClear &clear);
     void drop_target(uint64_t id);
 

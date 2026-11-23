@@ -301,6 +301,7 @@ tegra2_gpu_core_args = []
 if opengl.found()
   tegra2_gpu_core_files += files(
     'ahb/gpu/core/gl/context.cc',
+    'ahb/gpu/core/gl/detiler.cc',
     'ahb/gpu/core/gl/renderer.cc',
     'ahb/gpu/core/gl/thread.cc',
   )

@@ -14,6 +14,7 @@
 #include "draw.h"
 #include "engine.h"
 #include "shader.h"
+#include "surface.h"
 #include "texture.h"
 
 namespace tegra_gpu {
@@ -48,10 +49,14 @@ struct TextureData {
     bool array = false;
     uint32_t layers = 1;
     /*
-     * Level 0 of each layer, tightly packed rows of blocks (RGBA8 texels for
-     * ASTC); empty if the renderer has @key as of @seq.
+     * Level 0 of each layer: unless @linear, the bytes of @layout in memory,
+     * @layer_bytes per layer; else RGBA8 texels in tightly packed rows (for
+     * ASTC, decoded beforehand). Empty if the renderer has @key as of @seq.
      */
     std::vector<uint8_t> data;
+    bool linear = false;
+    Surface layout;
+    size_t layer_bytes = 0;
 };
 
 /* A global memory buffer the shaders access as a storage buffer. */
@@ -94,12 +99,16 @@ public:
     /* Whether it can render to the render target @format. */
     virtual bool supports_target(uint32_t format) const = 0;
     /*
-     * Create or resize target @id, and fill it from @pixels (tightly packed
-     * rows, first row first) unless nullptr.
+     * Create or resize target @id for @surface, and fill it from @raw, the
+     * bytes of @surface in memory, unless nullptr.
      */
-    virtual void upload_target(uint64_t id, uint32_t format, uint32_t width, uint32_t height,
-                               const uint8_t *pixels) = 0;
-    virtual bool read_target(uint64_t id, std::vector<uint8_t> &pixels) = 0;
+    virtual void upload_target(uint64_t id, uint32_t format, const Surface &surface,
+                               const std::vector<uint8_t> *raw) = 0;
+    /*
+     * Store target @id into @raw, the bytes of @surface in memory; those
+     * that are not part of a pixel keep their value.
+     */
+    virtual bool read_target(uint64_t id, const Surface &surface, std::vector<uint8_t> &raw) = 0;
     virtual void clear_target(uint64_t id, const TargetClear &clear) = 0;
     virtual void drop_target(uint64_t id) = 0;
 

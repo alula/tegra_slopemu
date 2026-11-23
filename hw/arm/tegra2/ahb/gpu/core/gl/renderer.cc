@@ -23,6 +23,7 @@
 #include <epoxy/gl.h>
 
 #include "../core.h"
+#include "detiler.h"
 
 namespace tegra_gpu::gl {
 
@@ -334,7 +335,7 @@ private:
 
 class GlRenderer final : public Renderer {
 public:
-    explicit GlRenderer(Core &core) : core_(core)
+    explicit GlRenderer(Core &core) : core_(core), detiler_(core)
     {
         glCreateVertexArrays(1, &vao_);
         glCreateFramebuffers(1, &fbo_);
@@ -452,10 +453,11 @@ public:
         return render_target_format(format).has_value();
     }
 
-    void upload_target(uint64_t id, uint32_t format, uint32_t width, uint32_t height,
-                       const uint8_t *pixels) override
+    void upload_target(uint64_t id, uint32_t format, const Surface &surface,
+                       const std::vector<uint8_t> *raw) override
     {
         const GlFormat f = *render_target_format(format);
+        const uint32_t width = surface.width, height = surface.height;
         Target &t = targets_[id];
         if (!t.texture || t.format != format || t.width != width || t.height != height) {
             /* Immutable storage cannot be resized, so replace the texture. */
@@ -466,13 +468,15 @@ public:
             t.width = width;
             t.height = height;
         }
-        if (pixels) {
+        if (raw) {
+            detiler_.to_linear(surface, 1, raw->data(), raw->size());
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glTextureSubImage2D(t.texture, 0, 0, 0, width, height, f.format, f.type, pixels);
+            glTextureSubImage2D(t.texture, 0, 0, 0, width, height, f.format, f.type, nullptr);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         }
     }
 
-    bool read_target(uint64_t id, std::vector<uint8_t> &pixels) override
+    bool read_target(uint64_t id, const Surface &surface, std::vector<uint8_t> &raw) override
     {
         auto it = targets_.find(id);
         if (it == targets_.end()) {
@@ -480,9 +484,12 @@ public:
         }
         const Target &t = it->second;
         const GlFormat f = *render_target_format(t.format);
-        pixels.resize(size_t(t.width) * t.height * rt_format_bytes(t.format));
+        const size_t size = size_t(t.width) * t.height * rt_format_bytes(t.format);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, detiler_.linear_buffer(size));
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glGetTextureImage(t.texture, 0, f.format, f.type, pixels.size(), pixels.data());
+        glGetTextureImage(t.texture, 0, f.format, f.type, size, nullptr);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        detiler_.to_raw(surface, raw);
         return true;
     }
 
@@ -777,27 +784,32 @@ private:
     {
         const GlFormat f = texture_gl_format(t.format.host);
         const GLsizei w = t.tic.width(), h = t.tic.height();
+        const void *data = t.data.data();
+        size_t size = t.data.size();
+        if (!t.linear) {
+            size = detiler_.to_linear(t.layout, t.layers, t.data.data(), t.layer_bytes);
+            data = nullptr; /* from the start of the pixel unpack buffer */
+        }
         GLuint tex;
         if (t.array) {
             glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &tex);
             glTextureStorage3D(tex, 1, f.internal, w, h, t.layers);
             if (t.format.compressed) {
-                glCompressedTextureSubImage3D(tex, 0, 0, 0, 0, w, h, t.layers, f.internal,
-                                              t.data.size(), t.data.data());
+                glCompressedTextureSubImage3D(tex, 0, 0, 0, 0, w, h, t.layers, f.internal, size,
+                                              data);
             } else {
-                glTextureSubImage3D(tex, 0, 0, 0, 0, w, h, t.layers, f.format, f.type,
-                                    t.data.data());
+                glTextureSubImage3D(tex, 0, 0, 0, 0, w, h, t.layers, f.format, f.type, data);
             }
         } else {
             glCreateTextures(GL_TEXTURE_2D, 1, &tex);
             glTextureStorage2D(tex, 1, f.internal, w, h);
             if (t.format.compressed) {
-                glCompressedTextureSubImage2D(tex, 0, 0, 0, w, h, f.internal, t.data.size(),
-                                              t.data.data());
+                glCompressedTextureSubImage2D(tex, 0, 0, 0, w, h, f.internal, size, data);
             } else {
-                glTextureSubImage2D(tex, 0, 0, 0, w, h, f.format, f.type, t.data.data());
+                glTextureSubImage2D(tex, 0, 0, 0, w, h, f.format, f.type, data);
             }
         }
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         const GLint swizzle[4] = {
             swizzle_source(t.tic.swizzle(0)), swizzle_source(t.tic.swizzle(1)),
             swizzle_source(t.tic.swizzle(2)), swizzle_source(t.tic.swizzle(3)),
@@ -909,6 +921,7 @@ private:
     };
 
     Core &core_;
+    Detiler detiler_;
     std::unique_ptr<RenderDoc> renderdoc_;
     GLint max_attribs_ = 16;
     GLint max_bindings_ = 16;

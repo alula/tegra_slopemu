@@ -502,6 +502,11 @@ struct CPUState {
     MemoryRegion *memory;
 
     struct CPUJumpCache *tb_jmp_cache;
+    /*
+     * XORed into the PC of jump cache entries, to keep the entries of
+     * different address spaces apart (see tlb_switch_asid()).
+     */
+    vaddr tb_jmp_cache_tag;
     /* Saved TLBs of recent address space IDs, see tlb_switch_asid(). */
     struct CPUTLBAsidCache *tlb_asid_cache;
 

@@ -324,9 +324,18 @@ static void tlb_mmu_init(CPUTLBDesc *desc, CPUTLBDescFast *fast, int64_t now)
  * invalidated by guest TLB maintenance: a full flush of those indexes drops
  * all of them, page and range flushes apply to each of them. Dirty
  * tracking (code write protection) is applied to them too.
+ *
+ * The jump cache keeps the entries of every address space too: each one
+ * gets a salt, XORed into bits 48-62 of the PCs it caches. Guest PCs are
+ * sign-extended there, so entries of other salts never match. Entries go
+ * stale with their salt: a slot that is invalidated or recycled gets a
+ * new one, and when the salts run out the jump cache is cleared.
  */
+#define TLB_ASID_SALT_SHIFT 48
+#define TLB_ASID_SALT_MAX   0x7fff
 typedef struct TLBAsidSlot {
     bool valid;
+    uint16_t salt;
     uint32_t asid;
     uint64_t last_use;
     CPUTLBDesc d[NB_MMU_MODES];
@@ -337,6 +346,8 @@ struct CPUTLBAsidCache {
     uint16_t idxmap;
     bool asid_valid; /* the active TLBs belong to @asid */
     uint32_t asid;
+    uint16_t salt;      /* of the active address space */
+    uint16_t next_salt;
     uint64_t clock;
     unsigned n_slots;
     TLBAsidSlot slots[];
@@ -513,6 +524,14 @@ void tlb_switch_asid(CPUState *cpu, uint16_t idxmap, uint32_t asid)
 
     /* The active TLBs go to the slot, the slot's become active. */
     now = get_clock_realtime();
+    if (!hit && ++cache->next_salt > TLB_ASID_SALT_MAX) {
+        /* Out of salts: forget all address spaces, the active one too. */
+        tlb_asid_cache_invalidate_locked(cpu, idxmap);
+        cache->asid_valid = false;
+        cache->next_salt = 1;
+        tcg_flush_jmp_cache(cpu);
+    }
+
     for_each_idx(idx, idxmap) {
         CPUTLBDesc d = cpu->neg.tlb.d[idx];
         CPUTLBDescFast f = cpu->neg.tlb.f[idx];
@@ -528,17 +547,21 @@ void tlb_switch_asid(CPUState *cpu, uint16_t idxmap, uint32_t asid)
             tlb_flush_one_mmuidx_locked(cpu, idx, now);
         }
     }
-    slot->valid = cache->asid_valid;
-    slot->asid = cache->asid;
-    slot->last_use = ++cache->clock;
-    cache->asid = asid;
-    cache->asid_valid = true;
+    {
+        uint16_t salt = hit ? slot->salt : cache->next_salt;
+
+        slot->valid = cache->asid_valid;
+        slot->asid = cache->asid;
+        slot->salt = cache->salt;
+        slot->last_use = ++cache->clock;
+        cache->asid = asid;
+        cache->asid_valid = true;
+        cache->salt = salt;
+    }
     cpu->neg.tlb.c.dirty |= idxmap;
+    cpu->tb_jmp_cache_tag = (vaddr)cache->salt << TLB_ASID_SALT_SHIFT;
 
     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
-
-    /* The jump cache is indexed by virtual address. */
-    tcg_flush_jmp_cache(cpu);
 }
 
 /* flush_all_helper: run fn across all cpus

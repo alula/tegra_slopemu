@@ -30,6 +30,9 @@
 #include "sysemu/dma.h"
 #include "qemu/log.h"
 #include "qemu/cutils.h"
+#include "qemu/main-loop.h"
+#include "qemu/rcu.h"
+#include "qemu/thread.h"
 
 #include "host1x_syncpts.h"
 
@@ -49,6 +52,14 @@
 
 #define TEGRA_GPU_DMA_AS(_expr) ((((uint64_t)(_expr)) & (1ULL << 34)) ? s->dma_as : &address_space_memory)
 
+/* A GP_PUT write to process. */
+typedef struct TegraGpuSubmit {
+    TegraGpuChannelDesc desc;
+    uint32_t get, put;
+    uint32_t gp_get_reg; /* index of the channel's GP_GET in regs */
+    QSIMPLEQ_ENTRY(TegraGpuSubmit) next;
+} TegraGpuSubmit;
+
 typedef struct tegra_gpu_state {
     SysBusDevice parent_obj;
 
@@ -56,6 +67,17 @@ typedef struct tegra_gpu_state {
     TegraGpuCore *core;
     bool trace_methods;
     bool gl;
+    /*
+     * Process GPFIFOs on a thread of their own. The GP_PUT write that
+     * kicks a channel then only queues the work, rather than running it
+     * on the vCPU with the BQL held, which stalls that CPU and the main
+     * loop for as long as the GPU takes.
+     */
+    bool async;
+    QemuThread worker;
+    QemuMutex queue_lock;
+    QemuCond queue_cond;
+    QSIMPLEQ_HEAD(, TegraGpuSubmit) queue;
     char *egl_device;
     char *shader_dump_dir;
 
@@ -93,7 +115,39 @@ static bool tegra_gpu_host_phys_write(void *opaque, uint64_t addr, const void *b
 
 static void tegra_gpu_host_syncpt_incr(void *opaque, uint32_t id)
 {
-    host1x_incr_syncpt(id);
+    /* The worker thread raises host1x interrupts with the BQL, too. */
+    if (bql_locked()) {
+        host1x_incr_syncpt(id);
+    } else {
+        bql_lock();
+        host1x_incr_syncpt(id);
+        bql_unlock();
+    }
+}
+
+static void *tegra_gpu_worker(void *opaque)
+{
+    tegra_gpu *s = opaque;
+
+    rcu_register_thread();
+    qemu_mutex_lock(&s->queue_lock);
+    for (;;) {
+        TegraGpuSubmit *submit;
+
+        while (QSIMPLEQ_EMPTY(&s->queue)) {
+            qemu_cond_wait(&s->queue_cond, &s->queue_lock);
+        }
+        submit = QSIMPLEQ_FIRST(&s->queue);
+        QSIMPLEQ_REMOVE_HEAD(&s->queue, next);
+        qemu_mutex_unlock(&s->queue_lock);
+
+        tegra_gpu_core_submit(s->core, &submit->desc, submit->get, submit->put);
+        qatomic_set(&s->regs[submit->gp_get_reg], submit->put);
+        g_free(submit);
+
+        qemu_mutex_lock(&s->queue_lock);
+    }
+    return NULL;
 }
 
 static void tegra_gpu_host_log(void *opaque, const char *msg)
@@ -101,7 +155,10 @@ static void tegra_gpu_host_log(void *opaque, const char *msg)
     qemu_log("%s\n", msg);
 }
 
-static void tegra_gpu_process_gpfifo(tegra_gpu *s, uint32_t channel_id, uint32_t original_value, uint32_t value)
+/* Returns false if the work was queued and GP_GET advances later. */
+static bool tegra_gpu_process_gpfifo(tegra_gpu *s, uint32_t channel_id,
+                                     uint32_t original_value, uint32_t value,
+                                     uint32_t gp_get_reg)
 {
     uint32_t ccsr = s->regs[(0x00800000 + channel_id*8)>>2]; // ccsr_channel_inst
 
@@ -134,10 +191,23 @@ static void tegra_gpu_process_gpfifo(tegra_gpu *s, uint32_t channel_id, uint32_t
                 .big_page_64k = !big_page_size,
             };
 
-            tegra_gpu_core_set_trace(s->core, s->trace_methods);
+            if (s->async) {
+                TegraGpuSubmit *submit = g_new0(TegraGpuSubmit, 1);
+
+                submit->desc = desc;
+                submit->get = original_value;
+                submit->put = value;
+                submit->gp_get_reg = gp_get_reg;
+                qemu_mutex_lock(&s->queue_lock);
+                QSIMPLEQ_INSERT_TAIL(&s->queue, submit, next);
+                qemu_cond_signal(&s->queue_cond);
+                qemu_mutex_unlock(&s->queue_lock);
+                return false;
+            }
             tegra_gpu_core_submit(s->core, &desc, original_value, value);
         }
     }
+    return true;
 }
 
 static uint64_t tegra_gpu_priv_read(void *opaque, hwaddr offset,
@@ -244,10 +314,12 @@ static void tegra_gpu_priv_write(void *opaque, hwaddr offset,
             if (offset >= base && offset < base+num_channels*entrysize) {
                 if (((offset - base) & (entrysize-1)) == 35*4) { // ram_userd_gp_put_w (GPFIFO)
                     uint32_t channel_id = (offset - base) / entrysize;
+                    uint32_t gp_get_reg = (base + channel_id*entrysize + 34*4)>>2; // ram_userd_gp_get_w
 
-                    tegra_gpu_process_gpfifo(s, channel_id, original_value, value);
-
-	            s->regs[(base + channel_id*entrysize + 34*4)>>2] = value; // ram_userd_gp_get_w
+                    if (tegra_gpu_process_gpfifo(s, channel_id, original_value, value,
+                                                 gp_get_reg)) {
+                        s->regs[gp_get_reg] = value;
+                    }
                 }
             }
         }
@@ -257,6 +329,18 @@ static void tegra_gpu_priv_write(void *opaque, hwaddr offset,
 static void tegra_gpu_priv_reset(DeviceState *dev)
 {
     tegra_gpu *s = TEGRA_GPU(dev);
+
+    /* Drop queued work; waiting for the worker could deadlock on the BQL. */
+    if (s->async) {
+        qemu_mutex_lock(&s->queue_lock);
+        while (!QSIMPLEQ_EMPTY(&s->queue)) {
+            TegraGpuSubmit *submit = QSIMPLEQ_FIRST(&s->queue);
+
+            QSIMPLEQ_REMOVE_HEAD(&s->queue, next);
+            g_free(submit);
+        }
+        qemu_mutex_unlock(&s->queue_lock);
+    }
 
     memset(s->regs, 0, sizeof(s->regs));
 
@@ -303,11 +387,22 @@ static void tegra_gpu_priv_realize(DeviceState *dev, Error **errp)
         tegra_gpu_core_init_gl(s->core, s->egl_device);
     }
     tegra_gpu_core_set_shader_dump_dir(s->core, s->shader_dump_dir);
+    tegra_gpu_core_set_trace(s->core, s->trace_methods);
+
+    if (s->async) {
+        qemu_mutex_init(&s->queue_lock);
+        qemu_cond_init(&s->queue_cond);
+        QSIMPLEQ_INIT(&s->queue);
+        qemu_thread_create(&s->worker, "tegra-gpu", tegra_gpu_worker, s,
+                           QEMU_THREAD_DETACHED);
+    }
 }
 
 static Property tegra_gpu_properties[] = {
     DEFINE_PROP_BOOL("trace-methods", tegra_gpu, trace_methods, false),
     DEFINE_PROP_BOOL("gl", tegra_gpu, gl, true),
+    /* Process GPFIFOs on a thread of their own. */
+    DEFINE_PROP_BOOL("async", tegra_gpu, async, true),
     /* DRM node of the host GPU to render with, e.g. /dev/dri/renderD128. */
     DEFINE_PROP_STRING("egl-device", tegra_gpu, egl_device),
     /* Directory to write the GLSL of translated shaders to. */

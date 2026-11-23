@@ -92,6 +92,9 @@ typedef struct tegra_gpio_state {
     uint32_t offset_mask;
     uint32_t offset_reg_mask;
     uint32_t reset_values[BANKS_NB][PORTS_NB];
+    /* Inputs driven through the input lines keep their level over a reset. */
+    uint8_t driven[BANKS_NB * PORTS_NB];
+    uint8_t levels[BANKS_NB * PORTS_NB];
     tegra_gpio_port regs[BANKS_NB * PORTS_NB];
     qemu_irq irq[BANKS_NB];
 } tegra_gpio;
@@ -194,9 +197,12 @@ static void tegra_gpio_set_input(void *opaque, int n, int level)
     tegra_gpio_port *p = &s->regs[port_nb];
     uint8_t old = p->gpio_in.reg32;
 
+    s->driven[port_nb] |= BIT(n % 8);
     if (level) {
+        s->levels[port_nb] |= BIT(n % 8);
         p->gpio_in.reg32 |= BIT(n % 8);
     } else {
+        s->levels[port_nb] &= ~BIT(n % 8);
         p->gpio_in.reg32 &= ~BIT(n % 8);
     }
     tegra_gpio_latch(p, old);
@@ -415,7 +421,10 @@ static void tegra_gpio_priv_reset(DeviceState *dev)
         for (int port=0; port<PORTS_NB; port++) {
             tegra_gpio_port *p = &s->regs[bank * PORTS_NB + port];
 
-            p->gpio_in.reg32 = s->reset_values[bank][port];
+            uint8_t driven = s->driven[bank * PORTS_NB + port];
+
+            p->gpio_in.reg32 = (s->reset_values[bank][port] & ~driven) |
+                               (s->levels[bank * PORTS_NB + port] & driven);
         }
     }
 }

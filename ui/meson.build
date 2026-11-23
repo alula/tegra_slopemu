@@ -135,6 +135,12 @@ if sdl.found()
   ui_modules += {'sdl' : sdl_ss}
 endif
 
+if sdl3.found()
+  sdl3_ss = ss.source_set()
+  sdl3_ss.add(sdl3, imgui, pixman, glib, files('sdl3.c', 'sdl3-gui.cc'))
+  ui_modules += {'sdl3' : sdl3_ss}
+endif
+
 if spice.found()
   spice_core_ss = ss.source_set()
   spice_core_ss.add(spice, pixman, files(

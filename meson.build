@@ -1464,8 +1464,30 @@ if not get_option('brlapi').auto() or have_system
   endif
 endif
 
+sdl3 = not_found
+imgui = not_found
+if (not get_option('sdl3').auto() or have_system) and 'cpp' in all_languages
+  sdl3 = dependency('sdl3', version: '>=3.2.0', required: get_option('sdl3'))
+  if sdl3.found()
+    imgui = subproject('imgui', required: get_option('sdl3'),
+                       default_options: ['default_library=static'])
+    if imgui.found()
+      imgui = imgui.get_variable('imgui_dep')
+    else
+      sdl3 = not_found
+      imgui = not_found
+    endif
+  endif
+elif get_option('sdl3').enabled()
+  error('sdl3 requires a C++ compiler')
+endif
+# SDL2 and SDL3 export the same unversioned names, so only one can be linked.
+if sdl3.found() and get_option('sdl').enabled()
+  error('sdl and sdl3 cannot be enabled together')
+endif
+
 sdl = not_found
-if not get_option('sdl').auto() or have_system
+if (not get_option('sdl').auto() or have_system) and not sdl3.found()
   sdl = dependency('sdl2', required: get_option('sdl'))
   sdl_image = not_found
 endif
@@ -2363,6 +2385,7 @@ config_host_data.set('CONFIG_RELOCATABLE', get_option('relocatable'))
 config_host_data.set('CONFIG_SAFESTACK', get_option('safe_stack'))
 config_host_data.set('CONFIG_SDL', sdl.found())
 config_host_data.set('CONFIG_SDL_IMAGE', sdl_image.found())
+config_host_data.set('CONFIG_SDL3', sdl3.found())
 config_host_data.set('CONFIG_SECCOMP', seccomp.found())
 if seccomp.found()
   config_host_data.set('CONFIG_SECCOMP_SYSRAWRC', seccomp_has_sysrawrc)
@@ -4449,6 +4472,7 @@ if host_os == 'darwin'
 endif
 summary_info += {'SDL support':       sdl}
 summary_info += {'SDL image support': sdl_image}
+summary_info += {'SDL3 support':      sdl3}
 summary_info += {'GTK support':       gtk}
 summary_info += {'pixman':            pixman}
 summary_info += {'VTE support':       vte}

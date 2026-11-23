@@ -127,6 +127,8 @@ class Launcher:
             self.args += ["-gdb", cfg["gdb"]]
         if cfg.get("wait_for_gdb"):
             self.args.append("-S")
+        if "display" in cfg:
+            self.args += ["-display", cfg["display"]]
         if "display_rotate" in cfg:
             self.args += ["-global",
                           f"driver=tegra.dc,property=rotate,value={cfg['display_rotate']}"]

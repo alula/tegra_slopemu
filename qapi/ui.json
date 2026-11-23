@@ -1485,6 +1485,8 @@
 #
 # @sdl: The SDL user interface.
 #
+# @sdl3: The SDL3 user interface, with an imgui menu.  (Since 9.1)
+#
 # @egl-headless: No user interface, offload GL operations to a local
 #     DRI device.  Graphical display need to be paired with VNC or
 #     Spice.  (Since 3.1)
@@ -1512,6 +1514,7 @@
     { 'name': 'none' },
     { 'name': 'gtk', 'if': 'CONFIG_GTK' },
     { 'name': 'sdl', 'if': 'CONFIG_SDL' },
+    { 'name': 'sdl3', 'if': 'CONFIG_SDL3' },
     { 'name': 'egl-headless', 'if': 'CONFIG_OPENGL' },
     { 'name': 'curses', 'if': 'CONFIG_CURSES' },
     { 'name': 'cocoa', 'if': 'CONFIG_COCOA' },

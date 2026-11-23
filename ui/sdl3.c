@@ -1,0 +1,404 @@
+/*
+ * QEMU SDL3 display: one window showing a console at a time, with imgui
+ * menus and console tabs.
+ *
+ * This work is licensed under the terms of the GNU GPL, version 2 or later.
+ * See the COPYING file in the top-level directory.
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/error-report.h"
+#include "qemu/module.h"
+#include "ui/console.h"
+#include "ui/input.h"
+#include "ui/kbd-state.h"
+#include "sysemu/runstate.h"
+#include "sysemu/runstate-action.h"
+#include "sysemu/sysemu.h"
+
+#include "sdl3-gui.h"
+
+#define SDL3_REFRESH_INTERVAL 16
+
+typedef struct Sdl3Console {
+    DisplayChangeListener dcl;
+    DisplaySurface *surface;
+    SDL_Texture *texture;
+    QKbdState *kbd;
+    char *label;
+} Sdl3Console;
+
+static DisplayOptions *sdl3_opts;
+static SDL_Window *sdl3_window;
+static SDL_Renderer *sdl3_renderer;
+static Sdl3Console *sdl3_consoles;
+static Sdl3GuiConsole *sdl3_gui_consoles;
+static int sdl3_num_consoles;
+static int sdl3_active;
+static bool sdl3_fullscreen;
+static bool sdl3_vol_up, sdl3_vol_down;
+
+static Sdl3Console *sdl3_active_console(void)
+{
+    return &sdl3_consoles[sdl3_active];
+}
+
+static void sdl3_update(DisplayChangeListener *dcl, int x, int y, int w, int h)
+{
+    Sdl3Console *scon = container_of(dcl, Sdl3Console, dcl);
+    DisplaySurface *surf = scon->surface;
+    SDL_Rect rect = { x, y, w, h };
+
+    if (!scon->texture) {
+        return;
+    }
+    SDL_UpdateTexture(scon->texture, &rect,
+                      (uint8_t *)surface_data(surf) +
+                      surface_bytes_per_pixel(surf) * x + surface_stride(surf) * y,
+                      surface_stride(surf));
+}
+
+static SDL_PixelFormat sdl3_pixel_format(pixman_format_code_t format)
+{
+    switch (format) {
+    case PIXMAN_x1r5g5b5:
+        return SDL_PIXELFORMAT_XRGB1555;
+    case PIXMAN_r5g6b5:
+        return SDL_PIXELFORMAT_RGB565;
+    case PIXMAN_x8r8g8b8:
+        return SDL_PIXELFORMAT_XRGB8888;
+    case PIXMAN_a8r8g8b8:
+        return SDL_PIXELFORMAT_ARGB8888;
+    case PIXMAN_x8b8g8r8:
+        return SDL_PIXELFORMAT_XBGR8888;
+    case PIXMAN_a8b8g8r8:
+        return SDL_PIXELFORMAT_ABGR8888;
+    case PIXMAN_r8g8b8x8:
+        return SDL_PIXELFORMAT_RGBX8888;
+    case PIXMAN_r8g8b8a8:
+        return SDL_PIXELFORMAT_RGBA8888;
+    case PIXMAN_b8g8r8x8:
+        return SDL_PIXELFORMAT_BGRX8888;
+    case PIXMAN_b8g8r8a8:
+        return SDL_PIXELFORMAT_BGRA8888;
+    default:
+        return SDL_PIXELFORMAT_UNKNOWN;
+    }
+}
+
+static bool sdl3_check_format(DisplayChangeListener *dcl,
+                              pixman_format_code_t format)
+{
+    return sdl3_pixel_format(format) != SDL_PIXELFORMAT_UNKNOWN;
+}
+
+/* Fit the window to the screen of the active console. */
+static void sdl3_fit_window(void)
+{
+    Sdl3Console *scon = sdl3_active_console();
+
+    if (sdl3_fullscreen || !scon->surface || surface_is_placeholder(scon->surface)) {
+        return;
+    }
+    SDL_SetWindowSize(sdl3_window, surface_width(scon->surface),
+                      surface_height(scon->surface) +
+                      sdl3_gui_chrome_height(sdl3_num_consoles));
+}
+
+static void sdl3_switch(DisplayChangeListener *dcl, DisplaySurface *surface)
+{
+    Sdl3Console *scon = container_of(dcl, Sdl3Console, dcl);
+    DisplaySurface *old = scon->surface;
+    int i = scon - sdl3_consoles;
+
+    scon->surface = surface;
+    if (scon->texture) {
+        SDL_DestroyTexture(scon->texture);
+        scon->texture = NULL;
+    }
+    sdl3_gui_consoles[i].texture = NULL;
+    sdl3_gui_consoles[i].width = 0;
+    sdl3_gui_consoles[i].height = 0;
+    if (!surface) {
+        return;
+    }
+
+    scon->texture = SDL_CreateTexture(sdl3_renderer,
+                                      sdl3_pixel_format(surface_format(surface)),
+                                      SDL_TEXTUREACCESS_STREAMING,
+                                      surface_width(surface), surface_height(surface));
+    if (!scon->texture) {
+        error_report("sdl3: cannot create a %dx%d texture: %s",
+                     surface_width(surface), surface_height(surface), SDL_GetError());
+        return;
+    }
+    sdl3_gui_consoles[i].texture = scon->texture;
+    sdl3_gui_consoles[i].width = surface_width(surface);
+    sdl3_gui_consoles[i].height = surface_height(surface);
+    /* Text stays sharp when scaled with nearest filtering. */
+    sdl3_gui_consoles[i].smooth = qemu_console_is_graphic(dcl->con);
+    sdl3_update(dcl, 0, 0, surface_width(surface), surface_height(surface));
+
+    if (i == sdl3_active && qemu_console_is_graphic(dcl->con) &&
+        (!old || surface_width(old) != surface_width(surface) ||
+         surface_height(old) != surface_height(surface))) {
+        sdl3_fit_window();
+    }
+}
+
+static void sdl3_select(int i)
+{
+    if (i < 0 || i >= sdl3_num_consoles || i == sdl3_active) {
+        return;
+    }
+    qkbd_state_lift_all_keys(sdl3_active_console()->kbd);
+    sdl3_active = i;
+}
+
+static void sdl3_set_fullscreen(bool on)
+{
+    sdl3_fullscreen = on;
+    SDL_SetWindowFullscreen(sdl3_window, on);
+}
+
+static void sdl3_process_key(Sdl3Console *scon, const SDL_KeyboardEvent *ev)
+{
+    QemuConsole *con = scon->dcl.con;
+    int qcode;
+
+    if (ev->scancode >= qemu_input_map_usb_to_qcode_len) {
+        return;
+    }
+    qcode = qemu_input_map_usb_to_qcode[ev->scancode];
+    qkbd_state_key_event(scon->kbd, qcode, ev->down);
+
+    if (ev->down && QEMU_IS_TEXT_CONSOLE(con)) {
+        QemuTextConsole *s = QEMU_TEXT_CONSOLE(con);
+        bool ctrl = qkbd_state_modifier_get(scon->kbd, QKBD_MOD_CTRL);
+
+        if (qcode == Q_KEY_CODE_RET) {
+            qemu_text_console_put_keysym(s, '\n');
+        } else {
+            qemu_text_console_put_qcode(s, qcode, ctrl);
+        }
+    }
+}
+
+static void sdl3_quit(void)
+{
+    if (sdl3_opts->has_window_close && !sdl3_opts->window_close) {
+        return;
+    }
+    shutdown_action = SHUTDOWN_ACTION_POWEROFF;
+    qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_UI);
+}
+
+static void sdl3_handle_event(const SDL_Event *ev)
+{
+    Sdl3Console *scon = sdl3_active_console();
+    bool captured = sdl3_gui_process_event(ev);
+
+    switch (ev->type) {
+    case SDL_EVENT_QUIT:
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        sdl3_quit();
+        break;
+    case SDL_EVENT_KEY_DOWN:
+        if (ev->key.scancode == SDL_SCANCODE_F11) {
+            if (!ev->key.repeat) {
+                sdl3_set_fullscreen(!sdl3_fullscreen);
+            }
+        } else if (!captured) {
+            sdl3_process_key(scon, &ev->key);
+        }
+        break;
+    case SDL_EVENT_KEY_UP:
+        /* Always, so that no key stays held in the guest. */
+        sdl3_process_key(scon, &ev->key);
+        break;
+    case SDL_EVENT_TEXT_INPUT:
+        if (!captured && QEMU_IS_TEXT_CONSOLE(scon->dcl.con)) {
+            qemu_text_console_put_string(QEMU_TEXT_CONSOLE(scon->dcl.con),
+                                         ev->text.text, strlen(ev->text.text));
+        }
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        qkbd_state_lift_all_keys(scon->kbd);
+        break;
+    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+        sdl3_fullscreen = true;
+        break;
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+        sdl3_fullscreen = false;
+        break;
+    default:
+        break;
+    }
+}
+
+static void sdl3_set_button(QKeyCode qcode, bool *held, bool down)
+{
+    if (*held == down) {
+        return;
+    }
+    *held = down;
+    qemu_input_event_send_key_qcode(NULL, qcode, down);
+    qemu_input_event_sync();
+}
+
+static void sdl3_frame(void)
+{
+    Sdl3GuiState state = {
+        .consoles = sdl3_gui_consoles,
+        .num_consoles = sdl3_num_consoles,
+        .active = sdl3_active,
+        .running = runstate_is_running(),
+        .fullscreen = sdl3_fullscreen,
+    };
+    Sdl3GuiActions actions;
+    SDL_Event ev;
+    bool text;
+
+    while (SDL_PollEvent(&ev)) {
+        sdl3_handle_event(&ev);
+    }
+
+    sdl3_gui_frame(&state, &actions);
+
+    sdl3_select(actions.select_console);
+    if (actions.toggle_pause) {
+        if (runstate_is_running()) {
+            vm_stop(RUN_STATE_PAUSED);
+        } else {
+            vm_start();
+        }
+    }
+    if (actions.reset) {
+        qemu_system_reset_request(SHUTDOWN_CAUSE_HOST_UI);
+    }
+    if (actions.quit) {
+        shutdown_action = SHUTDOWN_ACTION_POWEROFF;
+        qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_UI);
+    }
+    if (actions.toggle_fullscreen) {
+        sdl3_set_fullscreen(!sdl3_fullscreen);
+    }
+    sdl3_set_button(Q_KEY_CODE_VOLUMEUP, &sdl3_vol_up, actions.vol_up);
+    sdl3_set_button(Q_KEY_CODE_VOLUMEDOWN, &sdl3_vol_down, actions.vol_down);
+
+    /* Text consoles take text input events, graphic ones raw keys. */
+    text = sdl3_gui_wants_text_input() ||
+           QEMU_IS_TEXT_CONSOLE(sdl3_active_console()->dcl.con);
+    if (text && !SDL_TextInputActive(sdl3_window)) {
+        SDL_StartTextInput(sdl3_window);
+    } else if (!text && SDL_TextInputActive(sdl3_window)) {
+        SDL_StopTextInput(sdl3_window);
+    }
+}
+
+static void sdl3_refresh(DisplayChangeListener *dcl)
+{
+    graphic_hw_update(dcl->con);
+    /* All consoles share the window, so it is drawn once per refresh. */
+    if (dcl == &sdl3_consoles[0].dcl) {
+        sdl3_frame();
+    }
+}
+
+static const DisplayChangeListenerOps sdl3_dcl_ops = {
+    .dpy_name             = "sdl3",
+    .dpy_gfx_update       = sdl3_update,
+    .dpy_gfx_switch       = sdl3_switch,
+    .dpy_gfx_check_format = sdl3_check_format,
+    .dpy_refresh          = sdl3_refresh,
+};
+
+static void sdl3_cleanup(void)
+{
+    sdl3_gui_shutdown();
+    SDL_Quit();
+}
+
+/* Consoles of devices without an id share labels; number those. */
+static char *sdl3_console_label(QemuConsole *con)
+{
+    g_autofree char *label = qemu_console_get_label(con);
+    int same = 0, nth = 0;
+
+    for (int i = 0; qemu_console_lookup_by_index(i); i++) {
+        QemuConsole *other = qemu_console_lookup_by_index(i);
+        g_autofree char *other_label = qemu_console_get_label(other);
+
+        if (g_str_equal(label, other_label)) {
+            nth = other == con ? same : nth;
+            same++;
+        }
+    }
+    return same > 1 ? g_strdup_printf("%s.%d", label, nth) : g_steal_pointer(&label);
+}
+
+static void sdl3_display_init(DisplayState *ds, DisplayOptions *o)
+{
+    int i;
+
+    assert(o->type == DISPLAY_TYPE_SDL3);
+    sdl3_opts = o;
+
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
+    SDL_SetHint(SDL_HINT_APP_NAME, "QEMU");
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        error_report("sdl3: cannot initialize SDL: %s", SDL_GetError());
+        exit(1);
+    }
+
+    sdl3_window = SDL_CreateWindow(qemu_name ? qemu_name : "QEMU", 1280, 720,
+                                   SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN |
+                                   SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!sdl3_window) {
+        error_report("sdl3: cannot create a window: %s", SDL_GetError());
+        exit(1);
+    }
+    sdl3_renderer = SDL_CreateRenderer(sdl3_window, NULL);
+    if (!sdl3_renderer) {
+        error_report("sdl3: cannot create a renderer: %s", SDL_GetError());
+        exit(1);
+    }
+    sdl3_gui_init(sdl3_window, sdl3_renderer);
+
+    for (i = 0; qemu_console_lookup_by_index(i); i++) {
+    }
+    sdl3_num_consoles = i;
+    sdl3_consoles = g_new0(Sdl3Console, MAX(i, 1));
+    sdl3_gui_consoles = g_new0(Sdl3GuiConsole, MAX(i, 1));
+    for (i = 0; i < sdl3_num_consoles; i++) {
+        Sdl3Console *scon = &sdl3_consoles[i];
+        QemuConsole *con = qemu_console_lookup_by_index(i);
+
+        scon->label = sdl3_console_label(con);
+        scon->kbd = qkbd_state_init(con);
+        sdl3_gui_consoles[i].label = scon->label;
+        scon->dcl.con = con;
+        scon->dcl.ops = &sdl3_dcl_ops;
+        scon->dcl.update_interval = SDL3_REFRESH_INTERVAL;
+        register_displaychangelistener(&scon->dcl);
+    }
+
+    if (o->has_full_screen && o->full_screen) {
+        sdl3_set_fullscreen(true);
+    }
+    SDL_ShowWindow(sdl3_window);
+    atexit(sdl3_cleanup);
+}
+
+static QemuDisplay qemu_display_sdl3 = {
+    .type = DISPLAY_TYPE_SDL3,
+    .init = sdl3_display_init,
+};
+
+static void register_sdl3(void)
+{
+    qemu_display_register(&qemu_display_sdl3);
+}
+
+type_init(register_sdl3);

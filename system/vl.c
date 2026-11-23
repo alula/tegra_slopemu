@@ -1958,13 +1958,18 @@ static void qemu_create_early_backends(void)
 #else
     const bool use_sdl = false;
 #endif
+#if defined(CONFIG_SDL3)
+    const bool use_sdl3 = (dpy.type == DISPLAY_TYPE_SDL3);
+#else
+    const bool use_sdl3 = false;
+#endif
 #if defined(CONFIG_GTK)
     const bool use_gtk = (dpy.type == DISPLAY_TYPE_GTK);
 #else
     const bool use_gtk = false;
 #endif
 
-    if (dpy.has_window_close && !use_gtk && !use_sdl) {
+    if (dpy.has_window_close && !use_gtk && !use_sdl && !use_sdl3) {
         error_report("window-close is only valid for GTK and SDL, "
                      "ignoring option");
     }

@@ -6,6 +6,8 @@ qemu = "build/qemu-system-aarch64"
 memory = "4G"
 accel = "tcg,thread=multi"
 display_rotate = 90
+# Any -display value; QEMU defaults to "sdl3" when it is built.
+# display = "gtk"
 trace = ["sdhci_error"]
 # log = "qemu_log.txt"
 # gdb = "tcp::1234"

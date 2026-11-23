@@ -1,0 +1,63 @@
+/*
+ * QEMU SDL3 display: the imgui menus and window layout.
+ *
+ * This work is licensed under the terms of the GNU GPL, version 2 or later.
+ * See the COPYING file in the top-level directory.
+ */
+
+#ifndef UI_SDL3_GUI_H
+#define UI_SDL3_GUI_H
+
+#include <stdbool.h>
+#include <SDL3/SDL.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct Sdl3GuiConsole {
+    const char *label;
+    SDL_Texture *texture; /* NULL while the console has no surface */
+    int width, height;
+    bool smooth; /* filter linearly when scaled to a fraction */
+} Sdl3GuiConsole;
+
+typedef struct Sdl3GuiState {
+    const Sdl3GuiConsole *consoles;
+    int num_consoles;
+    int active;
+    bool running;
+    bool fullscreen;
+} Sdl3GuiState;
+
+/* What the user asked for during a frame. */
+typedef struct Sdl3GuiActions {
+    int select_console; /* -1 if unchanged */
+    bool toggle_pause;
+    bool reset;
+    bool quit;
+    bool toggle_fullscreen;
+    bool vol_up;   /* held */
+    bool vol_down; /* held */
+} Sdl3GuiActions;
+
+void sdl3_gui_init(SDL_Window *window, SDL_Renderer *renderer);
+void sdl3_gui_shutdown(void);
+
+/* Returns true if the GUI uses the event and the guest must not see it. */
+bool sdl3_gui_process_event(const SDL_Event *ev);
+
+/* Height of the bars around the screen in a window, in window pixels. */
+int sdl3_gui_chrome_height(int num_consoles);
+
+/* True if the GUI has a text field focused. */
+bool sdl3_gui_wants_text_input(void);
+
+/* Lay out, render and present one frame. */
+void sdl3_gui_frame(const Sdl3GuiState *state, Sdl3GuiActions *actions);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -37,6 +37,7 @@ typedef struct Sdl3GuiActions {
     bool reset;
     bool quit;
     bool toggle_fullscreen;
+    SDL_FRect screen; /* where the console is drawn, in window points; empty if not */
 } Sdl3GuiActions;
 
 /*
@@ -54,6 +55,9 @@ bool sdl3_gui_process_event(const SDL_Event *ev);
 
 /* Height of the bars around the screen in a window, in window pixels. */
 int sdl3_gui_chrome_height(int num_consoles);
+
+/* True if the mouse is over a GUI window rather than the console. */
+bool sdl3_gui_wants_mouse(void);
 
 /* True if the GUI has a text field focused. */
 bool sdl3_gui_wants_text_input(void);

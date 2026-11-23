@@ -133,7 +133,7 @@ void status_bar(const Sdl3GuiState *state)
 }
 
 /* The active console, scaled to fit @min..@max and centred. */
-void screen(const Sdl3GuiState *state, ImVec2 min, ImVec2 max)
+void screen(const Sdl3GuiState *state, ImVec2 min, ImVec2 max, Sdl3GuiActions *actions)
 {
     if (state->active < 0 || state->active >= state->num_consoles) {
         return;
@@ -157,6 +157,7 @@ void screen(const Sdl3GuiState *state, ImVec2 min, ImVec2 max)
     p0.y = std::round(p0.y * density) / density;
     SDL_SetTextureScaleMode(con.texture, con.smooth && !integer_scaling ?
                             SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+    actions->screen = { p0.x, p0.y, w, h };
     ImGui::GetBackgroundDrawList()->AddImage((ImTextureID)(intptr_t)con.texture, p0,
                                              ImVec2(p0.x + w, p0.y + h));
 }
@@ -235,6 +236,11 @@ int sdl3_gui_chrome_height(int num_consoles)
     return (int)(ImGui::GetFrameHeight() * bars + 0.5f);
 }
 
+bool sdl3_gui_wants_mouse(void)
+{
+    return ImGui::GetIO().WantCaptureMouse;
+}
+
 bool sdl3_gui_wants_text_input(void)
 {
     return ImGui::GetIO().WantTextInput;
@@ -269,7 +275,7 @@ void sdl3_gui_frame(const Sdl3GuiState *state, Sdl3GuiActions *actions)
     ImGuiViewportP *viewport = (ImGuiViewportP *)ImGui::GetMainViewport();
     ImRect work = state->fullscreen ? ImRect(viewport->Pos, viewport->Pos + viewport->Size)
                                     : viewport->GetBuildWorkRect();
-    screen(state, work.Min, work.Max);
+    screen(state, work.Min, work.Max, actions);
 
     ImGui::Render();
     ImGuiIO &io = ImGui::GetIO();

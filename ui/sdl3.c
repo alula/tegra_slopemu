@@ -39,6 +39,9 @@ static Sdl3GuiConsole *sdl3_gui_consoles;
 static int sdl3_num_consoles;
 static int sdl3_active;
 static bool sdl3_fullscreen;
+static SDL_FRect sdl3_screen;
+static bool sdl3_touching; /* the left mouse button touches the screen */
+static SDL_FingerID sdl3_fingers[10]; /* multi-touch slot -> finger, 0 if free */
 
 static Sdl3Console *sdl3_active_console(void)
 {
@@ -186,6 +189,104 @@ static void sdl3_process_key(Sdl3Console *scon, const SDL_KeyboardEvent *ev)
     }
 }
 
+/*
+ * A position on the console, scaled to 0..0x7fff; false if outside it.
+ * Touchscreens (ftm3bd56) take the left button as one touch and multi-touch
+ * events for fingers.
+ */
+static bool sdl3_screen_pos(float x, float y, int *qx, int *qy)
+{
+    if (sdl3_screen.w <= 0 || sdl3_screen.h <= 0) {
+        return false;
+    }
+    x = (x - sdl3_screen.x) / sdl3_screen.w;
+    y = (y - sdl3_screen.y) / sdl3_screen.h;
+    *qx = MAX(0, MIN(0x7fff, (int)(x * 0x7fff)));
+    *qy = MAX(0, MIN(0x7fff, (int)(y * 0x7fff)));
+    return x >= 0 && x <= 1 && y >= 0 && y <= 1;
+}
+
+static void sdl3_mouse(QemuConsole *con, const SDL_Event *ev, bool captured)
+{
+    int x, y;
+    bool inside;
+
+    if (!qemu_console_is_graphic(con)) {
+        return;
+    }
+    if (ev->type == SDL_EVENT_MOUSE_MOTION) {
+        if (!sdl3_touching) {
+            return;
+        }
+        sdl3_screen_pos(ev->motion.x, ev->motion.y, &x, &y);
+    } else {
+        if (ev->button.button != SDL_BUTTON_LEFT) {
+            return;
+        }
+        inside = sdl3_screen_pos(ev->button.x, ev->button.y, &x, &y);
+        if (ev->button.down && (captured || !inside)) {
+            return;
+        }
+        if (!ev->button.down && !sdl3_touching) {
+            return;
+        }
+        sdl3_touching = ev->button.down;
+    }
+    qemu_input_queue_abs(con, INPUT_AXIS_X, x, 0, 0x7fff);
+    qemu_input_queue_abs(con, INPUT_AXIS_Y, y, 0, 0x7fff);
+    if (ev->type != SDL_EVENT_MOUSE_MOTION) {
+        qemu_input_queue_btn(con, INPUT_BUTTON_LEFT, ev->button.down);
+    }
+    qemu_input_event_sync();
+}
+
+static void sdl3_finger(QemuConsole *con, const SDL_TouchFingerEvent *ev)
+{
+    InputMultiTouchType type;
+    int w, h, x, y, slot = -1;
+
+    if (!qemu_console_is_graphic(con)) {
+        return;
+    }
+    for (int i = 0; i < ARRAY_SIZE(sdl3_fingers); i++) {
+        if (sdl3_fingers[i] == ev->fingerID) {
+            slot = i;
+            break;
+        }
+    }
+    SDL_GetWindowSize(sdl3_window, &w, &h);
+    if (ev->type == SDL_EVENT_FINGER_DOWN) {
+        if (slot >= 0 || sdl3_gui_wants_mouse() ||
+            !sdl3_screen_pos(ev->x * w, ev->y * h, &x, &y)) {
+            return;
+        }
+        for (int i = 0; i < ARRAY_SIZE(sdl3_fingers) && slot < 0; i++) {
+            if (!sdl3_fingers[i]) {
+                slot = i;
+            }
+        }
+        if (slot < 0) {
+            return;
+        }
+        sdl3_fingers[slot] = ev->fingerID;
+        type = INPUT_MULTI_TOUCH_TYPE_BEGIN;
+    } else if (slot < 0) {
+        return;
+    } else if (ev->type == SDL_EVENT_FINGER_MOTION) {
+        type = INPUT_MULTI_TOUCH_TYPE_UPDATE;
+    } else {
+        type = ev->type == SDL_EVENT_FINGER_UP ? INPUT_MULTI_TOUCH_TYPE_END
+                                               : INPUT_MULTI_TOUCH_TYPE_CANCEL;
+        sdl3_fingers[slot] = 0;
+    }
+
+    sdl3_screen_pos(ev->x * w, ev->y * h, &x, &y);
+    qemu_input_queue_mtt(con, type, slot, slot + 1);
+    qemu_input_queue_mtt_abs(con, INPUT_AXIS_X, x, 0, 0x7fff, slot, slot + 1);
+    qemu_input_queue_mtt_abs(con, INPUT_AXIS_Y, y, 0, 0x7fff, slot, slot + 1);
+    qemu_input_event_sync();
+}
+
 static void sdl3_quit(void)
 {
     if (sdl3_opts->has_window_close && !sdl3_opts->window_close) {
@@ -223,6 +324,24 @@ static void sdl3_handle_event(const SDL_Event *ev)
             qemu_text_console_put_string(QEMU_TEXT_CONSOLE(scon->dcl.con),
                                          ev->text.text, strlen(ev->text.text));
         }
+        break;
+    case SDL_EVENT_MOUSE_MOTION:
+        /* Touches arrive as finger events, ignore their mouse emulation. */
+        if (ev->motion.which != SDL_TOUCH_MOUSEID) {
+            sdl3_mouse(scon->dcl.con, ev, captured);
+        }
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (ev->button.which != SDL_TOUCH_MOUSEID) {
+            sdl3_mouse(scon->dcl.con, ev, captured);
+        }
+        break;
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED:
+        sdl3_finger(scon->dcl.con, &ev->tfinger);
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         qkbd_state_lift_all_keys(scon->kbd);
@@ -279,6 +398,7 @@ static void sdl3_frame(void)
     }
 
     sdl3_gui_frame(&state, &actions);
+    sdl3_screen = actions.screen;
 
     sdl3_select(actions.select_console);
     if (actions.toggle_pause) {

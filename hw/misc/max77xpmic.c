@@ -10,14 +10,13 @@
 
 // Based on m41t80.c.
 
-// TODO: Wire an input GPIO to EN0 (power-button)?
-
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
 #include "qemu/bcd.h"
 #include "hw/i2c/i2c.h"
+#include "hw/irq.h"
 #include "qom/object.h"
 #include "migration/vmstate.h"
 #include "hw/qdev-properties.h"
@@ -26,13 +25,72 @@
 #define TYPE_MAX77XPMIC "max77xpmic"
 OBJECT_DECLARE_SIMPLE_TYPE(MAX77XPMICState, MAX77XPMIC)
 
+#define REG_IRQTOP      0x05
+#define REG_ONOFFIRQ    0x0B
+#define REG_IRQTOPM     0x0D
+#define REG_ONOFFIRQM   0x12
+#define REG_ONOFFSTAT   0x15
+
+#define IRQTOP_ONOFF    BIT(1)
+#define IRQTOPM_GLBLM   BIT(7)
+#define ONOFFIRQ_EN0_1SEC BIT(1)
+#define ONOFFIRQ_EN0_F  BIT(2)
+#define ONOFFIRQ_EN0_R  BIT(3)
+#define ONOFFSTAT_EN0   BIT(2)
+
 struct MAX77XPMICState {
     I2CSlave parent_obj;
     int8_t addr;
     uint32_t version;
 
+    qemu_irq irq;
+    QEMUTimer *en0_timer;
     uint8_t regs[0x71];
 };
+
+static void max77xpmic_update_irq(MAX77XPMICState *s)
+{
+    uint8_t top = 0;
+
+    if (s->regs[REG_ONOFFIRQ] & ~s->regs[REG_ONOFFIRQM]) {
+        top |= IRQTOP_ONOFF;
+    }
+    s->regs[REG_IRQTOP] = top;
+    qemu_set_irq(s->irq, !(s->regs[REG_IRQTOPM] & IRQTOPM_GLBLM) &&
+                         (top & ~s->regs[REG_IRQTOPM]));
+}
+
+static void max77xpmic_onoff_event(MAX77XPMICState *s, uint8_t bits)
+{
+    s->regs[REG_ONOFFIRQ] |= bits;
+    max77xpmic_update_irq(s);
+}
+
+static void max77xpmic_en0_held(void *opaque)
+{
+    max77xpmic_onoff_event(opaque, ONOFFIRQ_EN0_1SEC);
+}
+
+/* EN0 is the power button: high while pressed. */
+static void max77xpmic_set_en0(void *opaque, int n, int level)
+{
+    MAX77XPMICState *s = opaque;
+    bool pressed = level;
+
+    if (pressed == !!(s->regs[REG_ONOFFSTAT] & ONOFFSTAT_EN0)) {
+        return;
+    }
+    if (pressed) {
+        s->regs[REG_ONOFFSTAT] |= ONOFFSTAT_EN0;
+        timer_mod(s->en0_timer,
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1000);
+        max77xpmic_onoff_event(s, ONOFFIRQ_EN0_R);
+    } else {
+        s->regs[REG_ONOFFSTAT] &= ~ONOFFSTAT_EN0;
+        timer_del(s->en0_timer);
+        max77xpmic_onoff_event(s, ONOFFIRQ_EN0_F);
+    }
+}
 
 static const VMStateDescription vmstate_max77xpmic = {
     .name = "max77xpmic",
@@ -75,6 +133,10 @@ static void max77xpmic_realize(DeviceState *dev, Error **errp)
     s->regs[0x42] = 0x07; // ONOFFCNFG2
 
     s->regs[0x5C] = s->version; // REG_CID4
+
+    s->en0_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, max77xpmic_en0_held, s);
+    qdev_init_gpio_in_named(dev, max77xpmic_set_en0, "en0", 1);
+    qdev_init_gpio_out_named(dev, &s->irq, "irq", 1);
 }
 
 static int max77xpmic_send(I2CSlave *i2c, uint8_t data)
@@ -92,6 +154,9 @@ static int max77xpmic_send(I2CSlave *i2c, uint8_t data)
 
         if (addr < sizeof(s->regs)) {
             s->regs[addr] = data;
+            if (addr == REG_IRQTOPM || addr == REG_ONOFFIRQM) {
+                max77xpmic_update_irq(s);
+            }
 
             if ((addr >= 0x23 && addr <= 0x33) && (addr & 0x1) == 0x1) { // CNFG1_L0..L8
                 if ((data >> 6) == 0x3) { // PWR_MD_Lx = normal mode
@@ -142,7 +207,10 @@ static uint8_t max77xpmic_recv(I2CSlave *i2c)
 
     if (addr < sizeof(s->regs)) {
         uint8_t tmp = s->regs[addr];
-        if (addr == 0x0B || addr == 0x0C) s->regs[addr] = 0; // ONOFFIRQ, NVERC
+        if (addr == REG_ONOFFIRQ || addr == 0x0C) { // NVERC
+            s->regs[addr] = 0;
+            max77xpmic_update_irq(s);
+        }
         qemu_log_mask(LOG_GUEST_ERROR, "%s: addr = 0x%X, data = 0x%X\n",
                       __func__, addr, tmp);
         return tmp;

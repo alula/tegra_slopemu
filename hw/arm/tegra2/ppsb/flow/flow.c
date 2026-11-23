@@ -557,6 +557,16 @@ static void tegra_flow_update_mode(tegra_flow *s, int cpu_id, int in_wfe)
 
     if (cpu_id == TEGRA_ADSP) {
         CPUState *cs = CPU(qemu_get_cpu(cpu_id));
+
+        /*
+         * The ADSP idles in WFE: sleep until an interrupt, rather than
+         * returning to the execution loop, which ignores the halt and spins.
+         */
+        if (cpu_has_work(cs)) {
+            cs->halted = 0;
+        } else {
+            cs->exception_index = EXCP_HLT;
+        }
         cpu_loop_exit(cs);
         return;
     }

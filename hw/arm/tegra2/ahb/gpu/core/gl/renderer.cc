@@ -338,9 +338,9 @@ public:
     {
         glCreateVertexArrays(1, &vao_);
         glCreateFramebuffers(1, &fbo_);
+        glCreateFramebuffers(1, &clear_fbo_);
         glCreateBuffers(1, &index_buffer_);
         glCreateBuffers(kNumVertexStreams, stream_buffers_);
-        glCreateTextures(GL_TEXTURE_2D, kNumRenderTargets, target_textures_);
         glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &max_attribs_);
         glGetIntegerv(GL_MAX_VERTEX_ATTRIB_BINDINGS, &max_bindings_);
         max_attribs_ = std::min<GLint>(max_attribs_, 32);
@@ -356,18 +356,21 @@ public:
         for (auto &[id, program] : programs_) {
             glDeleteProgram(program);
         }
-        for (auto &[key, tex] : textures_) {
-            glDeleteTextures(1, &tex);
+        for (auto &[key, cached] : textures_) {
+            glDeleteTextures(1, &cached.texture);
         }
         for (auto &[key, sampler] : samplers_) {
             glDeleteSamplers(1, &sampler);
         }
-        glDeleteTextures(kNumRenderTargets, target_textures_);
+        for (auto &[id, target] : targets_) {
+            glDeleteTextures(1, &target.texture);
+        }
         glDeleteBuffers(ubos_.size(), ubos_.data());
         glDeleteBuffers(ssbos_.size(), ssbos_.data());
         glDeleteBuffers(kNumVertexStreams, stream_buffers_);
         glDeleteBuffers(1, &index_buffer_);
         glDeleteFramebuffers(1, &fbo_);
+        glDeleteFramebuffers(1, &clear_fbo_);
         glDeleteVertexArrays(1, &vao_);
     }
 
@@ -424,14 +427,6 @@ public:
                                               call.base_instance);
         }
 
-        for (uint32_t i = 0; i < kNumRenderTargets; i++) {
-            RenderTargetData &t = in.targets[i];
-            if (t.format) {
-                const GlFormat f = *render_target_format(t.format);
-                glGetTextureImage(target_textures_[i], 0, f.format, f.type, t.pixels.size(),
-                                  t.pixels.data());
-            }
-        }
         for (size_t i = 0; i < in.storage_buffers.size(); i++) {
             StorageBufferData &b = in.storage_buffers[i];
             if (b.written) {
@@ -446,7 +441,84 @@ public:
         return true;
     }
 
-    bool has_texture(uint64_t key) const override { return textures_.count(key); }
+    bool has_texture(uint64_t key, uint64_t seq) const override
+    {
+        auto it = textures_.find(key);
+        return it != textures_.end() && it->second.seq >= seq;
+    }
+
+    bool supports_target(uint32_t format) const override
+    {
+        return render_target_format(format).has_value();
+    }
+
+    void upload_target(uint64_t id, uint32_t format, uint32_t width, uint32_t height,
+                       const uint8_t *pixels) override
+    {
+        const GlFormat f = *render_target_format(format);
+        Target &t = targets_[id];
+        if (!t.texture || t.format != format || t.width != width || t.height != height) {
+            /* Immutable storage cannot be resized, so replace the texture. */
+            glDeleteTextures(1, &t.texture);
+            glCreateTextures(GL_TEXTURE_2D, 1, &t.texture);
+            glTextureStorage2D(t.texture, 1, f.internal, width, height);
+            t.format = format;
+            t.width = width;
+            t.height = height;
+        }
+        if (pixels) {
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTextureSubImage2D(t.texture, 0, 0, 0, width, height, f.format, f.type, pixels);
+        }
+    }
+
+    bool read_target(uint64_t id, std::vector<uint8_t> &pixels) override
+    {
+        auto it = targets_.find(id);
+        if (it == targets_.end()) {
+            return false;
+        }
+        const Target &t = it->second;
+        const GlFormat f = *render_target_format(t.format);
+        pixels.resize(size_t(t.width) * t.height * rt_format_bytes(t.format));
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glGetTextureImage(t.texture, 0, f.format, f.type, pixels.size(), pixels.data());
+        return true;
+    }
+
+    void clear_target(uint64_t id, const TargetClear &c) override
+    {
+        auto it = targets_.find(id);
+        if (it == targets_.end()) {
+            return;
+        }
+        const Target &t = it->second;
+        glNamedFramebufferTexture(clear_fbo_, GL_COLOR_ATTACHMENT0, t.texture, 0);
+        glNamedFramebufferDrawBuffer(clear_fbo_, GL_COLOR_ATTACHMENT0);
+        /* Draws set all of this state again. */
+        glDisable(GL_RASTERIZER_DISCARD);
+        glEnablei(GL_SCISSOR_TEST, 0);
+        glScissorIndexed(0, c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0);
+        glColorMaski(0, c.color_mask & 1, (c.color_mask >> 1) & 1, (c.color_mask >> 2) & 1,
+                     (c.color_mask >> 3) & 1);
+        /* The 3D engine encodes sRGB clear colors whatever the framebuffer setting. */
+        glEnable(GL_FRAMEBUFFER_SRGB);
+        const GlFormat f = *render_target_format(t.format);
+        if (f.format == GL_RGBA_INTEGER || f.format == GL_RED_INTEGER) {
+            glClearNamedFramebufferuiv(clear_fbo_, GL_COLOR, 0, c.raw);
+        } else {
+            glClearNamedFramebufferfv(clear_fbo_, GL_COLOR, 0, c.color);
+        }
+    }
+
+    void drop_target(uint64_t id) override
+    {
+        auto it = targets_.find(id);
+        if (it != targets_.end()) {
+            glDeleteTextures(1, &it->second.texture);
+            targets_.erase(it);
+        }
+    }
 
     bool capturing() const override { return renderdoc_ && renderdoc_->capturing(); }
     void end_capture() override
@@ -527,33 +599,13 @@ private:
         GLenum buffers[kNumRenderTargets];
         bool any = false;
         for (uint32_t i = 0; i < kNumRenderTargets; i++) {
-            RenderTargetData &t = in.targets[i];
-            buffers[i] = GL_NONE;
-            if (!t.format) {
+            auto it = in.targets[i].id ? targets_.find(in.targets[i].id) : targets_.end();
+            if (it == targets_.end()) {
+                buffers[i] = GL_NONE;
                 glNamedFramebufferTexture(fbo_, GL_COLOR_ATTACHMENT0 + i, 0, 0);
                 continue;
             }
-            const auto f = render_target_format(t.format);
-            if (!f) {
-                core_.log_once("gpu: gl: unimplemented: render target format 0x%x", t.format);
-                t.format = 0;
-                glNamedFramebufferTexture(fbo_, GL_COLOR_ATTACHMENT0 + i, 0, 0);
-                continue;
-            }
-            Target &cached = targets_[i];
-            if (cached.format != t.format || cached.width != t.width ||
-                cached.height != t.height) {
-                /* Immutable storage cannot be resized, so replace the texture. */
-                glDeleteTextures(1, &target_textures_[i]);
-                glCreateTextures(GL_TEXTURE_2D, 1, &target_textures_[i]);
-                glTextureStorage2D(target_textures_[i], 1, f->internal, t.width, t.height);
-                cached = { t.format, t.width, t.height };
-            }
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glTextureSubImage2D(target_textures_[i], 0, 0, 0, t.width, t.height, f->format,
-                                f->type, t.pixels.data());
-            glNamedFramebufferTexture(fbo_, GL_COLOR_ATTACHMENT0 + i, target_textures_[i], 0);
+            glNamedFramebufferTexture(fbo_, GL_COLOR_ATTACHMENT0 + i, it->second.texture, 0);
             buffers[i] = GL_COLOR_ATTACHMENT0 + i;
             any = true;
         }
@@ -706,12 +758,15 @@ private:
             GLuint tex = 0;
             if (t.key) {
                 auto it = textures_.find(t.key);
-                if (it != textures_.end()) {
-                    tex = it->second;
-                } else if (!t.data.empty()) {
-                    tex = create_texture(t);
-                    textures_[t.key] = tex;
+                if (!t.data.empty()) {
+                    /* New, or newer contents. */
+                    if (it == textures_.end()) {
+                        it = textures_.emplace(t.key, CachedTexture{}).first;
+                    }
+                    glDeleteTextures(1, &it->second.texture);
+                    it->second = { create_texture(t), t.seq };
                 }
+                tex = it != textures_.end() ? it->second.texture : 0;
             }
             glBindTextureUnit(t.unit, tex);
             glBindSampler(t.unit, tex ? get_sampler(t.tsc) : 0);
@@ -784,7 +839,7 @@ private:
         if (textures_.size() <= kMaxTextures) {
             return;
         }
-        std::unordered_map<uint64_t, GLuint> keep;
+        std::unordered_map<uint64_t, CachedTexture> keep;
         for (const TextureData &t : in.textures) {
             auto it = textures_.find(t.key);
             if (it != textures_.end()) {
@@ -792,8 +847,8 @@ private:
                 textures_.erase(it);
             }
         }
-        for (auto &[key, tex] : textures_) {
-            glDeleteTextures(1, &tex);
+        for (auto &[key, cached] : textures_) {
+            glDeleteTextures(1, &cached.texture);
         }
         textures_ = std::move(keep);
     }
@@ -841,7 +896,13 @@ private:
         }
     }
 
+    struct CachedTexture {
+        GLuint texture = 0;
+        uint64_t seq = 0;
+    };
+
     struct Target {
+        GLuint texture = 0;
         uint32_t format = 0;
         uint32_t width = 0;
         uint32_t height = 0;
@@ -853,14 +914,14 @@ private:
     GLint max_bindings_ = 16;
     GLuint vao_ = 0;
     GLuint fbo_ = 0;
+    GLuint clear_fbo_ = 0;
     GLuint index_buffer_ = 0;
     GLuint stream_buffers_[kNumVertexStreams] = {};
-    GLuint target_textures_[kNumRenderTargets] = {};
-    Target targets_[kNumRenderTargets];
+    std::unordered_map<uint64_t, Target> targets_;
     std::vector<GLuint> ubos_;
     std::vector<GLuint> ssbos_;
     std::unordered_map<uint64_t, GLuint> programs_;
-    std::unordered_map<uint64_t, GLuint> textures_;
+    std::unordered_map<uint64_t, CachedTexture> textures_;
     std::unordered_map<uint64_t, GLuint> samplers_;
 };
 

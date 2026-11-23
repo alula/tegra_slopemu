@@ -1,0 +1,179 @@
+/*
+ * Tegra X1 GM20B GPU core: render targets kept on the renderer.
+ *
+ * This work is licensed under the terms of the GNU GPL, version 2 or
+ * later.  See the COPYING file in the top-level directory.
+ */
+
+#include "targets.h"
+
+#include "core.h"
+
+namespace tegra_gpu {
+
+namespace {
+
+constexpr size_t kMaxTargets = 32;
+constexpr uint64_t kMaxTargetBytes = 512ull << 20;
+
+} // namespace
+
+uint64_t RenderTargetCache::acquire(GpuMemory &memory, const Surface &surface, uint32_t format,
+                                    bool overwrite)
+{
+    if (!core_.supports_target(format)) {
+        return 0;
+    }
+    uint64_t begin, end;
+    surface.row_span(surface.width * surface.bytes_per_pixel, 0, surface.height, begin, end);
+    if (end - begin > kMaxSurfaceSize) {
+        return 0;
+    }
+    begin += surface.address;
+    end += surface.address;
+
+    Entry *e = nullptr;
+    for (size_t i = 0; i < entries_.size();) {
+        Entry &o = entries_[i];
+        if (o.memory == &memory && o.surface == surface && o.format == format) {
+            e = &o;
+        } else if (o.memory == &memory && o.begin < end && begin < o.end) {
+            /* The same memory seen differently: memory has to tell. */
+            drop(i);
+            e = nullptr;
+            i = 0;
+            continue;
+        }
+        i++;
+    }
+    if (!e) {
+        entries_.push_back({ next_id_++, &memory, surface, format, begin, end });
+        e = &entries_.back();
+    }
+    e->last_use = ++use_;
+    const uint64_t id = e->id;
+    if (!e->dirty && !sync(*e, overwrite)) {
+        drop(e - entries_.data());
+        return 0;
+    }
+    evict();
+    return id;
+}
+
+bool RenderTargetCache::sync(Entry &e, bool overwrite)
+{
+    const Surface &s = e.surface;
+    uint64_t seq;
+    if (!e.memory->write_seq(e.begin, e.end - e.begin, seq)) {
+        return false;
+    }
+    if (overwrite) {
+        core_.upload_target(e.id, e.format, s.width, s.height, nullptr);
+    } else if (!e.synced || seq > e.seq) {
+        SurfaceWindow window;
+        std::vector<uint8_t> pixels;
+        busy_ = true;
+        const bool loaded = window.load(*e.memory, s, s.width * s.bytes_per_pixel, 0, s.height);
+        busy_ = false;
+        if (!loaded) {
+            return false;
+        }
+        window_to_linear(window, pixels);
+        core_.upload_target(e.id, e.format, s.width, s.height, pixels.data());
+    }
+    e.synced = true;
+    e.seq = seq;
+    return true;
+}
+
+void RenderTargetCache::mark_dirty(uint64_t id)
+{
+    for (Entry &e : entries_) {
+        if (e.id == id) {
+            e.dirty = true;
+            return;
+        }
+    }
+}
+
+void RenderTargetCache::write_back(Entry &e)
+{
+    if (!e.dirty) {
+        return;
+    }
+    e.dirty = false;
+    std::vector<uint8_t> pixels;
+    SurfaceWindow window;
+    const Surface &s = e.surface;
+    busy_ = true;
+    const bool ok = core_.read_target(e.id, pixels) &&
+                    window.load(*e.memory, s, s.width * s.bytes_per_pixel, 0, s.height,
+                                !s.covers_all_bytes());
+    if (ok) {
+        linear_to_window(pixels, window);
+        window.store(*e.memory);
+        /* Our own write: memory now matches. */
+        e.memory->write_seq(e.begin, e.end - e.begin, e.seq);
+    } else {
+        core_.log_once("gpu: cannot write render target at 0x%llx",
+                       (unsigned long long)s.address);
+    }
+    busy_ = false;
+}
+
+void RenderTargetCache::drop(size_t index)
+{
+    write_back(entries_[index]);
+    core_.drop_target(entries_[index].id);
+    entries_.erase(entries_.begin() + index);
+}
+
+void RenderTargetCache::evict()
+{
+    uint64_t bytes = 0;
+    for (const Entry &e : entries_) {
+        bytes += e.end - e.begin;
+    }
+    while (entries_.size() > 1 && (entries_.size() > kMaxTargets || bytes > kMaxTargetBytes)) {
+        size_t oldest = 0;
+        for (size_t i = 1; i < entries_.size(); i++) {
+            if (entries_[i].last_use < entries_[oldest].last_use) {
+                oldest = i;
+            }
+        }
+        bytes -= entries_[oldest].end - entries_[oldest].begin;
+        drop(oldest);
+    }
+}
+
+void RenderTargetCache::flush()
+{
+    for (Entry &e : entries_) {
+        write_back(e);
+    }
+}
+
+void RenderTargetCache::forget(GpuMemory &memory)
+{
+    for (size_t i = entries_.size(); i-- > 0;) {
+        if (entries_[i].memory == &memory) {
+            drop(i);
+        }
+    }
+}
+
+void RenderTargetCache::on_access(GpuMemory &memory, uint64_t va, size_t len, bool)
+{
+    if (busy_) {
+        return;
+    }
+    for (Entry &e : entries_) {
+        if (e.memory != &memory || va >= e.end || va + len <= e.begin) {
+            continue;
+        }
+        /* Writes then show up in write_seq. */
+        write_back(e);
+    }
+}
+
+} // namespace tegra_gpu

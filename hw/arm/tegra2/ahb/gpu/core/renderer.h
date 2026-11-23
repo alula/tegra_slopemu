@@ -22,12 +22,10 @@ constexpr uint32_t kNumRenderTargets = 8;
 constexpr uint32_t kNumVertexStreams = 32;
 constexpr uint32_t kUniformBufferSize = 0x10000;
 
-/* A render target as tightly packed rows; written back after the draw. */
+/* A render target the renderer keeps, see RenderTargetCache. */
 struct RenderTargetData {
-    uint32_t format = 0; /* 0: no target */
-    uint32_t width = 0;
+    uint64_t id = 0; /* 0: no target */
     uint32_t height = 0;
-    std::vector<uint8_t> pixels;
 };
 
 struct VertexStreamData {
@@ -40,8 +38,10 @@ struct VertexStreamData {
 /* A texture and its sampler, bound to one texture unit. */
 struct TextureData {
     uint32_t unit = 0;
-    /* Identifies header and contents; 0 if nothing can be bound. */
+    /* Identifies header and address space; 0 if nothing can be bound. */
     uint64_t key = 0;
+    /* The write_seq of its memory: a cached copy older than this is stale. */
+    uint64_t seq = 0;
     Tic tic{};
     uint32_t tsc[8] = {};
     TextureFormat format{};
@@ -49,7 +49,7 @@ struct TextureData {
     uint32_t layers = 1;
     /*
      * Level 0 of each layer, tightly packed rows of blocks (RGBA8 texels for
-     * ASTC); empty if the renderer has @key.
+     * ASTC); empty if the renderer has @key as of @seq.
      */
     std::vector<uint8_t> data;
 };
@@ -77,13 +77,34 @@ struct DrawInput {
     std::array<RenderTargetData, kNumRenderTargets> targets;
 };
 
+/* Clear values for a render target, as the 3D engine holds them. */
+struct TargetClear {
+    uint32_t x0, y0, x1, y1; /* rows count from the start of memory */
+    uint32_t color_mask; /* R, G, B, A in bits 0-3 */
+    float color[4];
+    uint32_t raw[4]; /* for integer formats */
+};
+
 class Renderer {
 public:
     virtual ~Renderer() = default;
-    /* Returns false if nothing was drawn, so the targets need no write back. */
+    /* Returns false if nothing was drawn, so the targets did not change. */
     virtual bool draw(DrawInput &input) = 0;
-    /* Whether a texture with @key is cached, so its data need not be read. */
-    virtual bool has_texture(uint64_t key) const = 0;
+
+    /* Whether it can render to the render target @format. */
+    virtual bool supports_target(uint32_t format) const = 0;
+    /*
+     * Create or resize target @id, and fill it from @pixels (tightly packed
+     * rows, first row first) unless nullptr.
+     */
+    virtual void upload_target(uint64_t id, uint32_t format, uint32_t width, uint32_t height,
+                               const uint8_t *pixels) = 0;
+    virtual bool read_target(uint64_t id, std::vector<uint8_t> &pixels) = 0;
+    virtual void clear_target(uint64_t id, const TargetClear &clear) = 0;
+    virtual void drop_target(uint64_t id) = 0;
+
+    /* Whether texture @key is cached as of @seq, so its data need not be read. */
+    virtual bool has_texture(uint64_t key, uint64_t seq) const = 0;
     /* A graphics debugger capture is open; end it after the submission. */
     virtual bool capturing() const { return false; }
     virtual void end_capture() {}

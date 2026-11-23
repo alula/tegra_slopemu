@@ -22,9 +22,14 @@ void Core::submit(const TegraGpuChannelDesc &desc, uint32_t get, uint32_t put)
     if (!channel || channel->memory().pdb() != desc.pdb ||
         channel->memory().big_page_64k() != desc.big_page_64k) {
         /* New channel, or the channel was bound to another address space. */
+        if (channel) {
+            targets_.forget(channel->memory());
+        }
         channel = std::make_unique<Channel>(*this, desc.id, desc.pdb, desc.big_page_64k);
+        channel->memory().set_observer(&targets_);
     }
     channel->submit(desc.gpfifo_base, desc.gpfifo_entries, get, put);
+    targets_.flush();
 #ifdef TEGRA_GPU_HAVE_GL
     if (renderer_ && renderer_->capturing()) {
         gl_->run([this] { renderer_->end_capture(); });
@@ -71,6 +76,46 @@ bool Core::draw(DrawInput &input)
 #endif
     (void)input;
     return false;
+}
+
+/* Without a renderer there are no targets: supports_target() is false. */
+void Core::upload_target(uint64_t id, uint32_t format, uint32_t width, uint32_t height,
+                         const uint8_t *pixels)
+{
+#ifdef TEGRA_GPU_HAVE_GL
+    gl_->run([&] { renderer_->upload_target(id, format, width, height, pixels); });
+#else
+    (void)id, (void)format, (void)width, (void)height, (void)pixels;
+#endif
+}
+
+bool Core::read_target(uint64_t id, std::vector<uint8_t> &pixels)
+{
+    bool ok = false;
+#ifdef TEGRA_GPU_HAVE_GL
+    gl_->run([&] { ok = renderer_->read_target(id, pixels); });
+#else
+    (void)id, (void)pixels;
+#endif
+    return ok;
+}
+
+void Core::clear_target(uint64_t id, const TargetClear &clear)
+{
+#ifdef TEGRA_GPU_HAVE_GL
+    gl_->run([&] { renderer_->clear_target(id, clear); });
+#else
+    (void)id, (void)clear;
+#endif
+}
+
+void Core::drop_target(uint64_t id)
+{
+#ifdef TEGRA_GPU_HAVE_GL
+    gl_->run([&] { renderer_->drop_target(id); });
+#else
+    (void)id;
+#endif
 }
 
 uint64_t Core::timestamp() const

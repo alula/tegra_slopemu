@@ -18,6 +18,7 @@
 #include "gpu_core.h"
 #include "renderer.h"
 #include "shader.h"
+#include "targets.h"
 
 #ifdef TEGRA_GPU_HAVE_GL
 #include "gl/thread.h"
@@ -27,7 +28,7 @@ namespace tegra_gpu {
 
 class Core {
 public:
-    explicit Core(const TegraGpuHost &host) : host_(host), shaders_(*this) {}
+    explicit Core(const TegraGpuHost &host) : host_(host), shaders_(*this), targets_(*this) {}
     ~Core();
 
     bool init_gl(const std::string &drm_device);
@@ -35,8 +36,23 @@ public:
     bool has_renderer() const { return renderer_ != nullptr; }
     /* Execute a draw on the renderer's thread; false if nothing was drawn. */
     bool draw(DrawInput &input);
-    bool has_texture(uint64_t key) const { return renderer_ && renderer_->has_texture(key); }
+    bool has_texture(uint64_t key, uint64_t seq) const
+    {
+        return renderer_ && renderer_->has_texture(key, seq);
+    }
     ShaderCache &shaders() { return shaders_; }
+
+    /* Render targets, run on the renderer's thread. */
+    RenderTargetCache &targets() { return targets_; }
+    bool supports_target(uint32_t format) const
+    {
+        return renderer_ && renderer_->supports_target(format);
+    }
+    void upload_target(uint64_t id, uint32_t format, uint32_t width, uint32_t height,
+                       const uint8_t *pixels);
+    bool read_target(uint64_t id, std::vector<uint8_t> &pixels);
+    void clear_target(uint64_t id, const TargetClear &clear);
+    void drop_target(uint64_t id);
 
     const TegraGpuHost &host() const { return host_; }
     bool trace() const { return trace_; }
@@ -44,7 +60,11 @@ public:
 
     void submit(const TegraGpuChannelDesc &desc, uint32_t get, uint32_t put);
 
-    void syncpt_incr(uint32_t id) { host_.syncpt_incr(host_.opaque, id); }
+    void syncpt_incr(uint32_t id)
+    {
+        targets_.flush();
+        host_.syncpt_incr(host_.opaque, id);
+    }
     uint64_t timestamp() const;
 
     void log(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -58,6 +78,7 @@ private:
     std::unordered_map<uint32_t, std::unique_ptr<Channel>> channels_;
     std::unordered_set<std::string> logged_;
     ShaderCache shaders_;
+    RenderTargetCache targets_;
 #ifdef TEGRA_GPU_HAVE_GL
     std::unique_ptr<gl::Thread> gl_;
 #endif

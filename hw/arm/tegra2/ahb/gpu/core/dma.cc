@@ -249,10 +249,10 @@ private:
         const uint64_t va = reg64(kSemaphoreA);
         const uint32_t payload = reg(kSemaphorePayload);
         if (type == 1) {
-            channel_.mem_write(va, &payload, sizeof(payload));
+            channel_.release_write(va, &payload, sizeof(payload));
         } else if (type == 2) {
             const uint64_t report[2] = { payload, channel_.timestamp() };
-            channel_.mem_write(va, report, sizeof(report));
+            channel_.release_write(va, report, sizeof(report));
         }
     }
 };

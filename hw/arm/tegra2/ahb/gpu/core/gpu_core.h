@@ -25,6 +25,11 @@ typedef struct TegraGpuHost {
     /* Access GPU physical memory. Returns true on success. */
     bool (*phys_read)(void *opaque, uint64_t addr, void *buf, uint64_t len);
     bool (*phys_write)(void *opaque, uint64_t addr, const void *buf, uint64_t len);
+    /*
+     * A number that grows whenever [addr, addr + len) is written, by
+     * anyone: it changed since a previous call if the result is larger.
+     */
+    uint64_t (*write_seq)(void *opaque, uint64_t addr, uint64_t len);
     void (*syncpt_incr)(void *opaque, uint32_t id);
     void (*log)(void *opaque, const char *msg);
 } TegraGpuHost;

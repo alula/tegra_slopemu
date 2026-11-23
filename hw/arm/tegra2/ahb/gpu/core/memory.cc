@@ -20,10 +20,28 @@ constexpr uint64_t kBigPageRegionStart = 16ULL << 30;
 
 std::optional<uint64_t> GpuMemory::translate(uint64_t va, bool is_write, uint64_t &page_left)
 {
-    const unsigned pde_shift = big_page_64k_ ? 26 : 27;
     /* TODO: pick the page table by PDE validity rather than by VA range. */
     const unsigned pte_shift = va >= kBigPageRegionStart ? (big_page_64k_ ? 16 : 17) : 12;
+    const uint64_t page_mask = (1ULL << pte_shift) - 1;
+    const uint64_t tag = va >> pte_shift;
+    TlbEntry &entry = tlb_[tag % tlb_.size()];
 
+    if (entry.tag != tag) {
+        if (!walk(va, pte_shift, entry)) {
+            return std::nullopt;
+        }
+        entry.tag = tag;
+    }
+    if (is_write ? !entry.writable : !entry.readable) {
+        return std::nullopt;
+    }
+    page_left = (page_mask + 1) - (va & page_mask);
+    return entry.pa | (va & page_mask);
+}
+
+std::optional<uint64_t> GpuMemory::walk(uint64_t va, unsigned pte_shift, TlbEntry &entry)
+{
+    const unsigned pde_shift = big_page_64k_ ? 26 : 27;
     const uint64_t pde_index = (va & ((1ULL << kVaBits) - 1)) >> pde_shift;
     const uint64_t pte_index = (va & ((1ULL << pde_shift) - 1)) >> pte_shift;
 
@@ -50,14 +68,11 @@ std::optional<uint64_t> GpuMemory::translate(uint64_t va, bool is_write, uint64_
     if (!(pte[0] & 0x1)) {
         return std::nullopt;
     }
-    if (is_write ? (pte[0] & 0x4) : (pte[1] & 0x40000000)) {
-        /* Read-only, or read disabled. */
-        return std::nullopt;
-    }
-
-    const uint64_t page_mask = (1ULL << pte_shift) - 1;
-    page_left = (page_mask + 1) - (va & page_mask);
-    return (uint64_t(pte[0] >> 4) << 12) | (va & page_mask);
+    /* Read-only, or read disabled. */
+    entry.writable = !(pte[0] & 0x4);
+    entry.readable = !(pte[1] & 0x40000000);
+    entry.pa = uint64_t(pte[0] >> 4) << 12;
+    return entry.pa;
 }
 
 template <typename F>
@@ -81,6 +96,9 @@ bool GpuMemory::access(uint64_t va, size_t len, bool is_write, F &&fn)
 
 bool GpuMemory::read(uint64_t va, void *buf, size_t len)
 {
+    if (observer_) {
+        observer_->on_access(*this, va, len, false);
+    }
     auto *out = static_cast<uint8_t *>(buf);
     return access(va, len, false, [&](uint64_t pa, size_t off, size_t chunk) {
         return host_.phys_read(host_.opaque, pa, out + off, chunk);
@@ -89,9 +107,24 @@ bool GpuMemory::read(uint64_t va, void *buf, size_t len)
 
 bool GpuMemory::write(uint64_t va, const void *buf, size_t len)
 {
+    if (observer_) {
+        observer_->on_access(*this, va, len, true);
+    }
     auto *in = static_cast<const uint8_t *>(buf);
     return access(va, len, true, [&](uint64_t pa, size_t off, size_t chunk) {
         return host_.phys_write(host_.opaque, pa, in + off, chunk);
+    });
+}
+
+bool GpuMemory::write_seq(uint64_t va, size_t len, uint64_t &seq)
+{
+    if (observer_) {
+        observer_->on_access(*this, va, len, false);
+    }
+    seq = 0;
+    return access(va, len, false, [&](uint64_t pa, size_t, size_t chunk) {
+        seq = std::max(seq, host_.write_seq(host_.opaque, pa, chunk));
+        return true;
     });
 }
 

@@ -69,6 +69,7 @@ void Channel::submit(uint64_t gpfifo_base, uint32_t entries, uint32_t get, uint3
     if (entries == 0) {
         return;
     }
+    memory_.flush_tlb();
     for (uint32_t i = get % entries; i != put % entries; i = (i + 1) % entries) {
         uint32_t entry[2];
         if (!memory_.read(gpfifo_base + uint64_t(i) * 8, entry, sizeof(entry))) {
@@ -278,10 +279,10 @@ void Channel::semaphore(uint32_t control)
     switch (operation) {
     case kSemRelease:
         if (control & (1u << 24)) {
-            mem_write(va, &payload, sizeof(payload));
+            release_write(va, &payload, sizeof(payload));
         } else {
             uint64_t report[2] = { payload, timestamp() };
-            mem_write(va, report, sizeof(report));
+            release_write(va, report, sizeof(report));
         }
         break;
     case kSemAcquire:
@@ -338,6 +339,12 @@ bool Channel::mem_write(uint64_t va, const void *buf, size_t len)
         return false;
     }
     return true;
+}
+
+bool Channel::release_write(uint64_t va, const void *buf, size_t len)
+{
+    core_.targets().flush();
+    return mem_write(va, buf, len);
 }
 
 uint64_t Channel::timestamp() const

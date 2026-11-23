@@ -28,6 +28,7 @@
 
 #include "hw/sysbus.h"
 #include "sysemu/dma.h"
+#include "exec/ram_addr.h"
 #include "qemu/log.h"
 #include "qemu/cutils.h"
 #include "qemu/main-loop.h"
@@ -81,6 +82,14 @@ typedef struct tegra_gpu_state {
     char *egl_device;
     char *shader_dump_dir;
 
+    /*
+     * Writes to DRAM, from the VGA dirty log: dram_seq holds for each page
+     * the value of write_seq when it was last seen written.
+     */
+    MemoryRegion *dram;
+    uint64_t *dram_seq;
+    uint64_t write_seq;
+
     qemu_irq irq_stall;
     qemu_irq irq_nonstall;
     MemoryRegion iomem;
@@ -97,20 +106,111 @@ static const VMStateDescription vmstate_tegra_gpu = {
     }
 };
 
+/*
+ * Whether [addr, addr + len) is all RAM. Anything else would be accessed
+ * as MMIO, a few bytes at a time and each time under the BQL, which reads
+ * of unmapped buffers otherwise do.
+ */
+static bool tegra_gpu_is_ram(tegra_gpu *s, uint64_t addr, uint64_t len, bool is_write)
+{
+    AddressSpace *as = TEGRA_GPU_DMA_AS(addr);
+
+    RCU_READ_LOCK_GUARD();
+    while (len) {
+        hwaddr xlat, plen = len;
+        MemoryRegion *mr = address_space_translate(as, addr, &xlat, &plen, is_write,
+                                                   MEMTXATTRS_UNSPECIFIED);
+
+        if (!memory_region_is_ram(mr) || plen == 0) {
+            return false;
+        }
+        addr += plen;
+        len -= plen;
+    }
+    return true;
+}
+
 static bool tegra_gpu_host_phys_read(void *opaque, uint64_t addr, void *buf, uint64_t len)
 {
     tegra_gpu *s = opaque;
+    AddressSpace *as = TEGRA_GPU_DMA_AS(addr);
+    uint8_t *out = buf;
 
-    return dma_memory_read(TEGRA_GPU_DMA_AS(addr), addr, buf, len,
-                           MEMTXATTRS_UNSPECIFIED) == MEMTX_OK;
+    RCU_READ_LOCK_GUARD();
+    while (len) {
+        hwaddr xlat, plen = len;
+        MemoryRegion *mr = address_space_translate(as, addr, &xlat, &plen, false,
+                                                   MEMTXATTRS_UNSPECIFIED);
+
+        if (!memory_region_is_ram(mr) || plen == 0) {
+            return false;
+        }
+        memcpy(out, (uint8_t *)memory_region_get_ram_ptr(mr) + xlat, plen);
+        addr += plen;
+        out += plen;
+        len -= plen;
+    }
+    return true;
 }
 
 static bool tegra_gpu_host_phys_write(void *opaque, uint64_t addr, const void *buf, uint64_t len)
 {
     tegra_gpu *s = opaque;
 
-    return dma_memory_write(TEGRA_GPU_DMA_AS(addr), addr, buf, len,
+    /* Through the memory API, which marks the pages dirty and drops stale TBs. */
+    return tegra_gpu_is_ram(s, addr, len, true) &&
+           dma_memory_write(TEGRA_GPU_DMA_AS(addr), addr, buf, len,
                             MEMTXATTRS_UNSPECIFIED) == MEMTX_OK;
+}
+
+/* Fold the dirty log of DRAM bytes [offset, offset + len) into dram_seq. */
+static uint64_t tegra_gpu_dram_write_seq(tegra_gpu *s, hwaddr offset, hwaddr len)
+{
+    ram_addr_t base = memory_region_get_ram_addr(s->dram);
+    uint64_t first = offset >> TARGET_PAGE_BITS;
+    uint64_t last = (offset + len - 1) >> TARGET_PAGE_BITS;
+    uint64_t seq = 0;
+
+    if (cpu_physical_memory_get_dirty(base + offset, len, DIRTY_MEMORY_VGA)) {
+        g_autofree DirtyBitmapSnapshot *snap =
+            cpu_physical_memory_snapshot_and_clear_dirty(s->dram, offset, len,
+                                                         DIRTY_MEMORY_VGA);
+        uint64_t next = ++s->write_seq;
+
+        for (uint64_t page = first; page <= last; page++) {
+            if (cpu_physical_memory_snapshot_get_dirty(snap,
+                    base + (page << TARGET_PAGE_BITS), TARGET_PAGE_SIZE)) {
+                s->dram_seq[page] = next;
+            }
+        }
+    }
+    for (uint64_t page = first; page <= last; page++) {
+        seq = MAX(seq, s->dram_seq[page]);
+    }
+    return seq;
+}
+
+static uint64_t tegra_gpu_host_write_seq(void *opaque, uint64_t addr, uint64_t len)
+{
+    tegra_gpu *s = opaque;
+    AddressSpace *as = TEGRA_GPU_DMA_AS(addr);
+    uint64_t seq = 0;
+
+    RCU_READ_LOCK_GUARD();
+    while (len) {
+        hwaddr xlat, plen = len;
+        MemoryRegion *mr = address_space_translate(as, addr, &xlat, &plen, false,
+                                                   MEMTXATTRS_UNSPECIFIED);
+
+        if (!s->dram || mr != s->dram || plen == 0) {
+            /* Not tracked: say it changed. */
+            return ++s->write_seq;
+        }
+        seq = MAX(seq, tegra_gpu_dram_write_seq(s, xlat, plen));
+        addr += plen;
+        len -= plen;
+    }
+    return seq;
 }
 
 static void tegra_gpu_host_syncpt_incr(void *opaque, uint32_t id)
@@ -375,10 +475,23 @@ static void tegra_gpu_priv_realize(DeviceState *dev, Error **errp)
 
     s->dma_as = tegra_mc_get_iommu_address_space(TegraIommuDeviceName_Gpub, NULL);
 
+    MemoryRegionSection dram = memory_region_find(get_system_memory(),
+                                                  TEGRA_DRAM_BASE, 1);
+    if (dram.mr && memory_region_is_ram(dram.mr)) {
+        s->dram = dram.mr;
+        memory_region_set_log(s->dram, true, DIRTY_MEMORY_VGA);
+        s->dram_seq = g_new0(uint64_t,
+                             memory_region_size(s->dram) >> TARGET_PAGE_BITS);
+    }
+    if (dram.mr) {
+        memory_region_unref(dram.mr);
+    }
+
     TegraGpuHost host = {
         .opaque = s,
         .phys_read = tegra_gpu_host_phys_read,
         .phys_write = tegra_gpu_host_phys_write,
+        .write_seq = tegra_gpu_host_write_seq,
         .syncpt_incr = tegra_gpu_host_syncpt_incr,
         .log = tegra_gpu_host_log,
     };

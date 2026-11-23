@@ -11,6 +11,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -41,6 +42,10 @@ struct Surface {
     void row_span(uint32_t xb_end, uint32_t y0, uint32_t y1, uint64_t &begin, uint64_t &end) const;
     /* Contiguous bytes starting at byte @xb of a row. */
     uint32_t run_bytes(uint32_t xb) const { return pitch_linear ? UINT32_MAX : 16 - (xb & 15); }
+    /* Whether the pixels cover every byte of the surface, without padding. */
+    bool covers_all_bytes() const;
+
+    bool operator==(const Surface &) const = default;
 };
 
 /* Refuse to touch surfaces larger than this; such state is garbage. */
@@ -81,6 +86,8 @@ struct Rect {
 
 /* The rows of a window loaded over the whole surface, tightly packed. */
 void window_to_linear(SurfaceWindow &window, std::vector<uint8_t> &out);
+/* The reverse: overwrite the rows of such a window. */
+void linear_to_window(const std::vector<uint8_t> &in, SurfaceWindow &window);
 
 /* The whole surface as tightly packed rows (width * bytes_per_pixel each). */
 bool read_linear(GpuMemory &memory, const Surface &surface, std::vector<uint8_t> &out);
@@ -113,5 +120,7 @@ struct PackedDepth {
     std::array<uint8_t, 8> stencil_mask;
 };
 std::optional<PackedDepth> pack_depth(uint32_t zeta_format, float depth, uint8_t stencil);
+
+uint64_t hash_bytes(const void *data, size_t len, uint64_t hash = 0x9e3779b97f4a7c15ull);
 
 } // namespace tegra_gpu

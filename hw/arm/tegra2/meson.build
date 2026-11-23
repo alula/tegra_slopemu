@@ -293,6 +293,7 @@ tegra2_gpu_core_files = files(
   'ahb/gpu/core/mme.cc',
   'ahb/gpu/core/shader.cc',
   'ahb/gpu/core/surface.cc',
+  'ahb/gpu/core/targets.cc',
   'ahb/gpu/core/texture.cc',
   'ahb/gpu/core/threed.cc',
 )

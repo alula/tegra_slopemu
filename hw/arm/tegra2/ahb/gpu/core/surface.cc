@@ -136,6 +136,13 @@ uint64_t Surface::offset_bytes(uint32_t xb, uint32_t y) const
            pdep(xb, kSwizzleXBits) + pdep(y, kSwizzleYBits);
 }
 
+bool Surface::covers_all_bytes() const
+{
+    const uint32_t row = width * bytes_per_pixel;
+    return pitch_linear ? pitch == row
+                        : row % 64 == 0 && height % (8u << block_height_log2) == 0;
+}
+
 void Surface::row_span(uint32_t xb_end, uint32_t y0, uint32_t y1, uint64_t &begin,
                        uint64_t &end) const
 {
@@ -207,6 +214,11 @@ void window_to_linear(SurfaceWindow &window, std::vector<uint8_t> &out)
     convert_rows<true>(window, out.data());
 }
 
+void linear_to_window(const std::vector<uint8_t> &in, SurfaceWindow &window)
+{
+    convert_rows<false>(window, in.data());
+}
+
 bool read_linear(GpuMemory &memory, const Surface &surface, std::vector<uint8_t> &out)
 {
     SurfaceWindow window;
@@ -223,15 +235,11 @@ bool write_linear(GpuMemory &memory, const Surface &surface, const std::vector<u
     SurfaceWindow window;
     const uint32_t row = surface.width * surface.bytes_per_pixel;
     /* Unless every byte of the window is written, keep what is in memory. */
-    const bool whole = surface.pitch_linear
-                           ? surface.pitch == row
-                           : row % 64 == 0 &&
-                                 surface.height % (8u << surface.block_height_log2) == 0;
     if (in.size() < size_t(row) * surface.height ||
-        !window.load(memory, surface, row, 0, surface.height, !whole)) {
+        !window.load(memory, surface, row, 0, surface.height, !surface.covers_all_bytes())) {
         return false;
     }
-    convert_rows<false>(window, in.data());
+    linear_to_window(in, window);
     return window.store(memory);
 }
 
@@ -272,6 +280,22 @@ bool fill_surface(GpuMemory &memory, const Surface &s, const Rect &rect, const u
         }
     }
     return memory.write(s.address, buf.data(), size);
+}
+
+uint64_t hash_bytes(const void *data, size_t len, uint64_t hash)
+{
+    const uint8_t *p = static_cast<const uint8_t *>(data);
+    size_t i = 0;
+    for (; i + 8 <= len; i += 8) {
+        uint64_t w;
+        std::memcpy(&w, p + i, 8);
+        hash = (hash ^ w) * 0xff51afd7ed558ccdull;
+        hash ^= hash >> 32;
+    }
+    for (; i < len; i++) {
+        hash = (hash ^ p[i]) * 0x100000001b3ull;
+    }
+    return hash;
 }
 
 uint32_t rt_format_bytes(uint32_t f)

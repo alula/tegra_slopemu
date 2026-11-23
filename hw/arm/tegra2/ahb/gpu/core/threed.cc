@@ -332,7 +332,7 @@ private:
         execute(call, *pipeline);
     }
 
-    /* Gather what the draw reads, have the renderer draw, write the targets back. */
+    /* Gather what the draw reads and have the renderer draw. */
     void execute(const DrawCall &call, const GraphicsPipeline &pipeline)
     {
         Core &core = channel_.core();
@@ -345,7 +345,7 @@ private:
         in.regs = regs();
         in.call = call;
 
-        Surface surfaces[kNumRenderTargets];
+        RenderTargetCache &targets = core.targets();
         const uint32_t rt_control = reg(kRtControl);
         for (uint32_t i = 0; i < std::min(rt_control & 0xf, kNumRenderTargets); i++) {
             const uint32_t base = kRenderTarget0 + ((rt_control >> (4 + 3 * i)) & 7) * 0x10;
@@ -354,16 +354,14 @@ private:
             if (!bpp) {
                 continue;
             }
-            surfaces[i] = make_surface(reg64(base + kRtAddressHigh), reg(base + kRtWidth),
-                                       reg(base + kRtHeight), reg(base + kRtTileMode), bpp);
+            const Surface surface = make_surface(reg64(base + kRtAddressHigh), reg(base + kRtWidth),
+                                                 reg(base + kRtHeight), reg(base + kRtTileMode), bpp);
             RenderTargetData &t = in.targets[i];
-            t.width = surfaces[i].width;
-            t.height = surfaces[i].height;
-            if (read_linear(memory, surfaces[i], t.pixels)) {
-                t.format = format;
-            } else {
-                channel_.log_unimp("3d: cannot read render target at 0x%llx",
-                                   (unsigned long long)surfaces[i].address);
+            t.id = targets.acquire(memory, surface, format);
+            t.height = surface.height;
+            if (!t.id) {
+                channel_.log_unimp("3d: render target format 0x%x at 0x%llx", format,
+                                   (unsigned long long)surface.address);
             }
         }
 
@@ -385,11 +383,9 @@ private:
                 memory.write(b.address, b.data.data(), b.data.size());
             }
         }
-        for (uint32_t i = 0; i < kNumRenderTargets; i++) {
-            if (in.targets[i].format &&
-                !write_linear(memory, surfaces[i], in.targets[i].pixels)) {
-                channel_.log_unimp("3d: cannot write render target at 0x%llx",
-                                   (unsigned long long)surfaces[i].address);
+        for (const RenderTargetData &t : in.targets) {
+            if (t.id) {
+                targets.mark_dirty(t.id);
             }
         }
     }
@@ -450,9 +446,12 @@ private:
             for (uint32_t k = 0; k < desc.count; k++) {
                 std::vector<uint8_t> &data = in.uniform_buffers.emplace_back(kUniformBufferSize);
                 const ConstBufferBinding &b = const_buffers_[stage][desc.index + k];
-                const uint32_t size = std::min(b.size, kUniformBufferSize);
-                if (b.address && size) {
-                    channel_.memory().read(b.address, data.data(), size);
+                /* The rest of the buffer stays zero; the shader never reads it. */
+                const uint32_t size = std::min({ b.size, kUniformBufferSize,
+                                                 info.constant_buffer_used_sizes[desc.index + k] });
+                if (b.address && size && !channel_.memory().read(b.address, data.data(), size)) {
+                    channel_.log_unimp("3d: cannot read constant buffer at 0x%llx",
+                                       (unsigned long long)b.address);
                 }
             }
         }
@@ -578,8 +577,19 @@ private:
             layer_stride = texture_layer_stride(t.tic, *format);
         }
 
+        uint64_t span_begin, span_end;
+        s.row_span(s.width * s.bytes_per_pixel, 0, s.height, span_begin, span_end);
+        const uint64_t span = (t.layers - 1) * layer_stride + span_end;
+        if (span > kMaxSurfaceSize || !channel_.memory().write_seq(s.address, span, t.seq)) {
+            channel_.log_unimp("3d: cannot read texture at 0x%llx",
+                               (unsigned long long)s.address);
+            return;
+        }
+        t.key = hash_bytes(t.tic.raw, sizeof(t.tic.raw), channel_.memory().pdb()) | 1;
+        if (channel_.core().has_texture(t.key, t.seq)) {
+            return;
+        }
         std::vector<SurfaceWindow> windows(t.layers);
-        uint64_t key = hash64(t.tic.raw, sizeof(t.tic.raw));
         for (uint32_t layer = 0; layer < t.layers; layer++) {
             Surface ls = s;
             ls.address += layer * layer_stride;
@@ -587,13 +597,9 @@ private:
                                      s.height)) {
                 channel_.log_unimp("3d: cannot read texture at 0x%llx",
                                    (unsigned long long)ls.address);
+                t.key = 0;
                 return;
             }
-            key = hash64(windows[layer].raw().data(), windows[layer].raw().size(), key);
-        }
-        t.key = key ? key : 1;
-        if (channel_.core().has_texture(t.key)) {
-            return;
         }
         std::vector<uint8_t> layer_data;
         for (SurfaceWindow &window : windows) {
@@ -608,22 +614,6 @@ private:
                 t.data.insert(t.data.end(), layer_data.begin(), layer_data.end());
             }
         }
-    }
-
-    static uint64_t hash64(const void *data, size_t len, uint64_t hash = 0x9e3779b97f4a7c15ull)
-    {
-        const uint8_t *p = static_cast<const uint8_t *>(data);
-        size_t i = 0;
-        for (; i + 8 <= len; i += 8) {
-            uint64_t w;
-            std::memcpy(&w, p + i, 8);
-            hash = (hash ^ w) * 0xff51afd7ed558ccdull;
-            hash ^= hash >> 32;
-        }
-        for (; i < len; i++) {
-            hash = (hash ^ p[i]) * 0x100000001b3ull;
-        }
-        return hash;
     }
 
     /* Write into the constant buffer being updated and advance the offset. */
@@ -741,10 +731,42 @@ private:
         channel_.trace("3d: clear rt%u at 0x%llx %ux%u format 0x%x tile 0x%x rect %u,%u-%u,%u",
                        rt, (unsigned long long)surface.address, surface.width, surface.height,
                        format, reg(base + kRtTileMode), area.x0, area.y0, area.x1, area.y1);
+        if (clear_resident(surface, format, color_mask, area, color, raw)) {
+            return;
+        }
         if (!fill_surface(channel_.memory(), surface, area, packed->pixel.data(), byte_mask)) {
             channel_.log_unimp("3d: clear of render target at 0x%llx failed",
                                (unsigned long long)surface.address);
         }
+    }
+
+    /* Clear on the renderer, which then holds the target. */
+    bool clear_resident(const Surface &surface, uint32_t format, uint32_t color_mask,
+                        const Rect &area, const float color[4], const uint32_t raw[4])
+    {
+        Core &core = channel_.core();
+        if (!core.has_renderer()) {
+            return false;
+        }
+        TargetClear c;
+        c.x0 = area.x0;
+        c.y0 = area.y0;
+        c.x1 = std::min(area.x1, surface.width);
+        c.y1 = std::min(area.y1, surface.height);
+        c.color_mask = color_mask;
+        std::copy_n(color, 4, c.color);
+        std::copy_n(raw, 4, c.raw);
+        const bool whole = c.x0 == 0 && c.y0 == 0 && c.x1 == surface.width &&
+                           c.y1 == surface.height && color_mask == 0xf;
+        const uint64_t id = core.targets().acquire(channel_.memory(), surface, format, whole);
+        if (!id) {
+            return false;
+        }
+        if (c.x0 < c.x1 && c.y0 < c.y1) {
+            core.clear_target(id, c);
+            core.targets().mark_dirty(id);
+        }
+        return true;
     }
 
     void clear_depth(bool depth, bool stencil, const Rect &area)
@@ -811,11 +833,11 @@ private:
         }
         uint32_t payload = reg(kReportSemaphoreC);
         if (short_report) {
-            channel_.mem_write(va, &payload, sizeof(payload));
+            channel_.release_write(va, &payload, sizeof(payload));
         } else {
             /* Payload, then a 64-bit timestamp at +8. */
             uint64_t report[2] = { payload, channel_.timestamp() };
-            channel_.mem_write(va, report, sizeof(report));
+            channel_.release_write(va, report, sizeof(report));
         }
     }
 
@@ -831,10 +853,10 @@ private:
         const uint64_t va = reg64(kReportSemaphoreA);
         if (short_report) {
             const uint32_t value = uint32_t(counter);
-            channel_.mem_write(va, &value, sizeof(value));
+            channel_.release_write(va, &value, sizeof(value));
         } else {
             const uint64_t report[2] = { counter, channel_.timestamp() };
-            channel_.mem_write(va, report, sizeof(report));
+            channel_.release_write(va, report, sizeof(report));
         }
     }
 

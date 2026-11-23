@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -14,6 +15,15 @@
 #include "gpu_core.h"
 
 namespace tegra_gpu {
+
+class GpuMemory;
+
+/* Told about each access before it happens. */
+class MemoryObserver {
+public:
+    virtual ~MemoryObserver() = default;
+    virtual void on_access(GpuMemory &memory, uint64_t va, size_t len, bool is_write) = 0;
+};
 
 class GpuMemory {
 public:
@@ -23,21 +33,45 @@ public:
     uint64_t pdb() const { return pdb_; }
     bool big_page_64k() const { return big_page_64k_; }
 
+    void set_observer(MemoryObserver *observer) { observer_ = observer; }
+
     bool read(uint64_t va, void *buf, size_t len);
     bool write(uint64_t va, const void *buf, size_t len);
 
+    /*
+     * A number that grows when [va, va + len) is written by anyone, see
+     * TegraGpuHost::write_seq. Counts as a read for the observer.
+     */
+    bool write_seq(uint64_t va, size_t len, uint64_t &seq);
+
     bool read32(uint64_t va, uint32_t &out) { return read(va, &out, sizeof(out)); }
     bool write32(uint64_t va, uint32_t value) { return write(va, &value, sizeof(value)); }
+
+    /*
+     * Translations are cached until this is called; page tables are
+     * expected to stay put during a submission.
+     */
+    void flush_tlb() { tlb_.fill({}); }
 
     /* GPU virtual to GPU physical. Also returns the bytes left in the page. */
     std::optional<uint64_t> translate(uint64_t va, bool is_write, uint64_t &page_left);
 
 private:
+    struct TlbEntry {
+        uint64_t tag = UINT64_MAX; /* va >> page shift */
+        uint64_t pa = 0;
+        bool readable = false;
+        bool writable = false;
+    };
+
+    std::optional<uint64_t> walk(uint64_t va, unsigned pte_shift, TlbEntry &entry);
     template <typename F> bool access(uint64_t va, size_t len, bool is_write, F &&fn);
 
     const TegraGpuHost &host_;
     uint64_t pdb_;
     bool big_page_64k_;
+    MemoryObserver *observer_ = nullptr;
+    std::array<TlbEntry, 256> tlb_;
 };
 
 } // namespace tegra_gpu

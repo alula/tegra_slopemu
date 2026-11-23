@@ -185,6 +185,9 @@ G_GNUC_PRINTF(1, 2) void tegra_trace_text_message(const char* format, ...)
 
 void tegra_trace_irq(uint32_t hwaddr, uint32_t hwirq, uint32_t status)
 {
+    if (msgsock == -1) {
+        return;
+    }
     uint32_t time = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
     struct trace_pkt_irq W = {
         htonl(PACKET_TRACE_IRQ),
@@ -202,6 +205,9 @@ void tegra_trace_irq(uint32_t hwaddr, uint32_t hwirq, uint32_t status)
 void tegra_trace_write(uint32_t hwaddr, uint32_t offset,
                        uint32_t value, uint32_t new_value, uint32_t is_write)
 {
+    if (msgsock == -1) {
+        return;
+    }
     CPUState *cs = CPU(current_cpu);
     ARMCPU *cpu = ARM_CPU(cs);
     uint32_t cpu_pc = cpu ? cpu->env.regs[15] : 0;
@@ -224,6 +230,9 @@ void tegra_trace_write(uint32_t hwaddr, uint32_t offset,
 
 void tegra_trace_cdma(uint32_t data, uint32_t is_gather, uint32_t ch_id)
 {
+    if (msgsock == -1) {
+        return;
+    }
     uint32_t time = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
     struct trace_pkt_cdma W = {
         htonl(PACKET_TRACE_CDMA),

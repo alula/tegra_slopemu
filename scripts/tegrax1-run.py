@@ -116,7 +116,7 @@ class Launcher:
         if os.sep in qemu:
             qemu = self.path(qemu)
         self.args = [qemu, "-machine", "tegrax1",
-                     "-accel", cfg.get("accel", "tcg,thread=multi"),
+                     "-accel", cfg.get("accel", "tcg,thread=multi,asid-tlb-slots=16"),
                      "-m", cfg.get("memory", "4G")]
 
         for ev in cfg.get("trace", []):

@@ -186,6 +186,33 @@ void tlb_flush_range_by_mmuidx_all_cpus_synced(CPUState *cpu,
                                                unsigned bits);
 
 /**
+ * tlb_switch_asid:
+ * @cpu: CPU whose TLB to switch
+ * @idxmap: bitmap of the MMU indexes that depend on the address space ID
+ * @asid: the new address space ID
+ *
+ * Switch the TLBs of @idxmap to those of @asid, which replaces flushing
+ * them on an ASID change. With the ASID TLB cache enabled
+ * (-accel tcg,asid-tlb-slots=N) the TLBs of recently used ASIDs are kept;
+ * otherwise this flushes the whole TLB.
+ */
+void tlb_switch_asid(CPUState *cpu, uint16_t idxmap, uint32_t asid);
+
+/**
+ * tlb_flush_asid_by_mmuidx:
+ * @cpu: CPU whose TLB to flush
+ * @idxmap: bitmap of the MMU indexes that depend on the address space ID
+ * @asid: address space ID
+ *
+ * Flush the entries of @asid from the TLBs of @idxmap, the same set that
+ * tlb_switch_asid() is called with; other MMU indexes are flushed fully.
+ */
+void tlb_flush_asid_by_mmuidx(CPUState *cpu, uint16_t idxmap, uint16_t asid);
+/* Similarly, with broadcast and syncing. */
+void tlb_flush_asid_by_mmuidx_all_cpus_synced(CPUState *cpu, uint16_t idxmap,
+                                              uint16_t asid);
+
+/**
  * tlb_set_page_full:
  * @cpu: CPU context
  * @mmu_idx: mmu index of the tlb to modify
@@ -298,6 +325,19 @@ static inline void tlb_flush_range_by_mmuidx_all_cpus_synced(CPUState *cpu,
                                                              vaddr len,
                                                              uint16_t idxmap,
                                                              unsigned bits)
+{
+}
+static inline void tlb_switch_asid(CPUState *cpu, uint16_t idxmap,
+                                   uint32_t asid)
+{
+}
+static inline void tlb_flush_asid_by_mmuidx(CPUState *cpu, uint16_t idxmap,
+                                            uint16_t asid)
+{
+}
+static inline void tlb_flush_asid_by_mmuidx_all_cpus_synced(CPUState *cpu,
+                                                            uint16_t idxmap,
+                                                            uint16_t asid)
 {
 }
 #endif

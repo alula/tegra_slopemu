@@ -99,6 +99,7 @@ static void tcg_accel_instance_init(Object *obj)
 
 bool mttcg_enabled;
 bool one_insn_per_tb;
+unsigned tcg_asid_tlb_slots;
 
 static int tcg_init_machine(MachineState *ms)
 {
@@ -181,6 +182,30 @@ static void tcg_set_tb_size(Object *obj, Visitor *v,
     s->tb_size = value;
 }
 
+static void tcg_get_asid_tlb_slots(Object *obj, Visitor *v,
+                                   const char *name, void *opaque,
+                                   Error **errp)
+{
+    uint32_t value = tcg_asid_tlb_slots;
+    visit_type_uint32(v, name, &value, errp);
+}
+
+static void tcg_set_asid_tlb_slots(Object *obj, Visitor *v,
+                                   const char *name, void *opaque,
+                                   Error **errp)
+{
+    uint32_t value;
+
+    if (!visit_type_uint32(v, name, &value, errp)) {
+        return;
+    }
+    if (value > 256) {
+        error_setg(errp, "asid-tlb-slots must be at most 256");
+        return;
+    }
+    tcg_asid_tlb_slots = value;
+}
+
 static bool tcg_get_splitwx(Object *obj, Error **errp)
 {
     TCGState *s = TCG_STATE(obj);
@@ -241,6 +266,12 @@ static void tcg_accel_class_init(ObjectClass *oc, void *data)
         NULL, NULL);
     object_class_property_set_description(oc, "tb-size",
         "TCG translation block cache size");
+
+    object_class_property_add(oc, "asid-tlb-slots", "int",
+        tcg_get_asid_tlb_slots, tcg_set_asid_tlb_slots,
+        NULL, NULL);
+    object_class_property_set_description(oc, "asid-tlb-slots",
+        "Number of TLBs kept per CPU for recent address space IDs (0 = off)");
 
     object_class_property_add_bool(oc, "split-wx",
         tcg_get_splitwx, tcg_set_splitwx);

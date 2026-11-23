@@ -16,6 +16,8 @@ extern int64_t max_delay;
 extern int64_t max_advance;
 
 extern bool one_insn_per_tb;
+/* Number of saved TLBs per CPU for recent ASIDs, 0 to disable. */
+extern unsigned tcg_asid_tlb_slots;
 
 /*
  * Return true if CS is not running in parallel with other cpus, either

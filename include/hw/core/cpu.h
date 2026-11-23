@@ -502,6 +502,8 @@ struct CPUState {
     MemoryRegion *memory;
 
     struct CPUJumpCache *tb_jmp_cache;
+    /* Saved TLBs of recent address space IDs, see tlb_switch_asid(). */
+    struct CPUTLBAsidCache *tlb_asid_cache;
 
     GArray *gdb_regs;
     int gdb_num_regs;

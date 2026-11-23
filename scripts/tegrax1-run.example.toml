@@ -4,7 +4,8 @@
 
 qemu = "build/qemu-system-aarch64"
 memory = "4G"
-accel = "tcg,thread=multi"
+# asid-tlb-slots keeps the TLBs of recent guest processes (0 disables).
+accel = "tcg,thread=multi,asid-tlb-slots=16"
 display_rotate = 90
 # Any -display value; QEMU defaults to "sdl3" when it is built.
 # display = "gtk"

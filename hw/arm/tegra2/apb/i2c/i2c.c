@@ -133,6 +133,18 @@ static void tegra_i2c_xfer_done(TegraI2CState *s)
     }
 }
 
+/*
+ * TRANSFER_BYTENUM counts from 0: hekate waits for size - 1 after the
+ * write half of a write-then-read transfer.
+ */
+static void tegra_i2c_set_bytenum(TegraI2CState *s)
+{
+    uint32_t bytenum = s->payload_transfered ? s->payload_transfered - 1 : 0;
+
+    s->packet_transfer_status = (s->packet_transfer_status & ~0xfff0) |
+                                (bytenum & 0xfff) << 4;
+}
+
 static void tegra_i2c_fill_rx(TegraI2CState *s)
 {
     while ((s->payload_transfered < s->payload_size) &&
@@ -141,6 +153,7 @@ static void tegra_i2c_fill_rx(TegraI2CState *s)
         s->rx_len++;
         s->payload_transfered++;
     }
+    tegra_i2c_set_bytenum(s);
     tegra_i2c_update(s, I2C_INT_RX_FIFO_DATA_REQ, !!s->rx_len);
 
     if (s->payload_transfered == s->payload_size) {
@@ -202,8 +215,7 @@ static void tegra_i2c_xfer_packet(TegraI2CState *s, uint32_t value)
             i2c_send(s->bus, value & 0xff);
             value >>= 8;
             s->payload_transfered++;
-            s->packet_transfer_status = (s->packet_transfer_status & ~0xfff0) |
-                                        (s->payload_transfered << 4);
+            tegra_i2c_set_bytenum(s);
         }
         if (s->payload_transfered == s->payload_size) {
             tegra_i2c_xfer_done(s);

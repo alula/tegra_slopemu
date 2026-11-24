@@ -34,6 +34,8 @@ public:
 
     /* Run @job on the GL thread and wait for it to finish. */
     void run(std::function<void()> job);
+    /* Finish the current job, drop the rest and end the thread; run() does nothing after. */
+    void stop();
 
     const std::string &description() const { return description_; }
 
@@ -47,6 +49,7 @@ private:
     std::deque<std::function<void()>> jobs_;
     bool started_ = false;
     bool quit_ = false;
+    bool stopping_ = false;
     std::unique_ptr<Context> context_;
     std::string description_;
     std::string error_;

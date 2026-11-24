@@ -7,7 +7,32 @@
 
 #include "thread.h"
 
+#include <cstdlib>
+#include <set>
+
 namespace tegra_gpu::gl {
+
+namespace {
+
+/*
+ * The GL driver tears itself down in its own exit handlers, which crashes
+ * a thread still using it (and the core dump can fill the disk under
+ * other emulators' snapshot overlays). Stop the threads first: handlers
+ * registered later run earlier, and ours is registered after the driver
+ * was loaded.
+ */
+std::mutex live_mutex;
+std::set<Thread *> live;
+
+void stop_all()
+{
+    std::lock_guard lock(live_mutex);
+    for (Thread *t : live) {
+        t->stop();
+    }
+}
+
+} // namespace
 
 std::unique_ptr<Thread> Thread::create(const std::string &drm_device, std::string &error)
 {
@@ -22,11 +47,34 @@ std::unique_ptr<Thread> Thread::create(const std::string &drm_device, std::strin
         t->thread_.join();
         return nullptr;
     }
+    lock.unlock();
+
+    static std::once_flag registered;
+    std::call_once(registered, [] { std::atexit(stop_all); });
+    std::lock_guard live_lock(live_mutex);
+    live.insert(t.get());
     return t;
+}
+
+void Thread::stop()
+{
+    {
+        std::lock_guard lock(mutex_);
+        quit_ = true;
+        stopping_ = true;
+    }
+    cond_.notify_all();
+    if (thread_.joinable()) {
+        thread_.join();
+    }
 }
 
 Thread::~Thread()
 {
+    {
+        std::lock_guard live_lock(live_mutex);
+        live.erase(this);
+    }
     if (thread_.joinable()) {
         {
             std::lock_guard lock(mutex_);
@@ -62,7 +110,8 @@ void Thread::main(const std::string &drm_device)
         {
             std::unique_lock lock(mutex_);
             cond_.wait(lock, [&] { return quit_ || !jobs_.empty(); });
-            if (jobs_.empty()) {
+            /* At exit, whoever waits for queued jobs goes away with the process. */
+            if (jobs_.empty() || stopping_) {
                 break;
             }
             job = std::move(jobs_.front());
@@ -81,6 +130,9 @@ void Thread::run(std::function<void()> job)
     bool done = false;
     {
         std::lock_guard lock(mutex_);
+        if (stopping_) {
+            return;
+        }
         jobs_.push_back([&] {
             job();
             std::lock_guard done_lock(done_mutex);

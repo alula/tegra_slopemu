@@ -139,6 +139,8 @@ typedef struct tegra_pmc_state {
     Notifier wakeup;
     /* WAKE2_STATUS bits of the event that ends LP0, set again after the reset. */
     uint32_t lp0_wake2_status;
+    /* The next reset leaves LP0. */
+    bool lp0_exit;
 
     MemoryRegion iomem;
     DEFINE_REG32(cntrl);
@@ -1101,6 +1103,7 @@ static void tegra_pmc_set_cold_reset_regs(Object *obj, Visitor *v, const char *n
 }
 
 #define WAKE2_MASK_OFFSET   0x160
+#define WAKE2_LVL_OFFSET    0x164
 #define WAKE2_STATUS_OFFSET 0x168
 #define WAKE2_PWR_INT_N     BIT(19) /* wake event 51: the PMIC's interrupt */
 
@@ -1144,6 +1147,8 @@ static void pmc_notify_wakeup(Notifier *notifier, void *data)
     case QEMU_WAKEUP_REASON_PMTIMER: // Fallthrough. TODO: Handle?
     case QEMU_WAKEUP_REASON_OTHER:
         qemu_log_mask(LOG_GUEST_ERROR, "tegra.pmc: Requesting a system reset due to wakeup.\n");
+        s->lp0_exit = true;
+        tegra_lp0_exit_prepare();
         s->regs[(RST_STATUS_OFFSET-0x160)>>2] = 0x4; // RST_SOURCE = LP0
         qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
         break;
@@ -1208,7 +1213,19 @@ void tegra_pmc_update_crail(void)
 void tegra_pmc_reset(DeviceState *dev, ShutdownCause cause)
 {
     tegra_pmc *s = TEGRA_PMC(dev);
+    /*
+     * The power gates and the wake configuration are in the always-on
+     * domain, so leaving LP0 keeps them: the partitions the OS powered off
+     * before the sleep stay off, and the next sleep wakes on the same events.
+     * The CPU cluster partitions are the warm boot code's business.
+     */
+    const bool lp0_exit = s->lp0_exit;
+    const uint32_t pwrgate_status = s->pwrgate_status.reg32;
+    const uint32_t wake_mask = s->wake_mask.reg32, wake_lvl = s->wake_lvl.reg32;
+    const uint32_t wake2_mask = s->regs[(WAKE2_MASK_OFFSET - 0x160) >> 2];
+    const uint32_t wake2_lvl = s->regs[(WAKE2_LVL_OFFSET - 0x160) >> 2];
 
+    s->lp0_exit = false;
     s->sec_disable.reg32 = SEC_DISABLE_RESET;
     s->pmc_swrst.reg32 = PMC_SWRST_RESET;
     s->wake_mask.reg32 = WAKE_MASK_RESET;
@@ -1343,6 +1360,17 @@ void tegra_pmc_reset(DeviceState *dev, ShutdownCause cause)
     /* The wake status survives LP0, so the OS can tell what woke it. */
     s->regs[(WAKE2_STATUS_OFFSET - 0x160) >> 2] |= s->lp0_wake2_status;
     s->lp0_wake2_status = 0;
+    if (lp0_exit) {
+        const uint32_t cpu_partitions = BIT(0) | BIT(9) | BIT(10) | BIT(11) | BIT(12) |
+                                        BIT(14) | BIT(15) | BIT(16); /* CRAIL, CE1-3, CELP, CE0, C0NC, C1NC */
+
+        s->pwrgate_status.reg32 = (pwrgate_status & ~cpu_partitions) |
+                                  (s->pwrgate_status.reg32 & cpu_partitions);
+        s->wake_mask.reg32 = wake_mask;
+        s->wake_lvl.reg32 = wake_lvl;
+        s->regs[(WAKE2_MASK_OFFSET - 0x160) >> 2] = wake2_mask;
+        s->regs[(WAKE2_LVL_OFFSET - 0x160) >> 2] = wake2_lvl;
+    }
 
     // Write the input prop reg values if needed.
     if (cause != SHUTDOWN_CAUSE_GUEST_RESET) {

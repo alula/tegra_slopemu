@@ -75,6 +75,9 @@
 #include "tegra_cpu.h"
 #include "write_tracker.h"
 #include "hw/core/split-irq.h"
+#include "migration/vmstate.h"
+#include "migration/qemu-file.h"
+#include "io/channel-buffer.h"
 //#include "tegra_trace.h"
 
 //#include "bundle/boot_iram.bin.h"
@@ -1805,6 +1808,81 @@ static void tegrax1plus_init(MachineState *machine)
     __tegrax1_init(machine);
 }
 
+/*
+ * Leaving LP0 is modelled as a system reset, but the chips outside the SoC
+ * (everything on I2C, the eMMC) stay powered through it, and HOS resumes
+ * them where it left them: save their state before the reset and load it
+ * back after.
+ */
+static bool tegra_lp0_exit;
+
+void tegra_lp0_exit_prepare(void)
+{
+    tegra_lp0_exit = true;
+}
+
+typedef struct TegraKeptState {
+    DeviceState *dev;
+    GByteArray *state;
+} TegraKeptState;
+
+static int tegra_save_external_state(Object *obj, void *opaque)
+{
+    GArray *kept = opaque;
+    const VMStateDescription *vmsd;
+    QIOChannelBuffer *buf;
+    TegraKeptState k;
+    QEMUFile *f;
+    int ret;
+
+    if (!object_dynamic_cast(obj, TYPE_I2C_SLAVE) && !object_dynamic_cast(obj, TYPE_SD_CARD) &&
+        !object_dynamic_cast(obj, TYPE_EMMC)) {
+        return 0;
+    }
+    vmsd = DEVICE_GET_CLASS(obj)->vmsd;
+    if (!vmsd) {
+        return 0;
+    }
+    buf = qio_channel_buffer_new(4096);
+    f = qemu_file_new_output(QIO_CHANNEL(buf));
+    ret = vmstate_save_state(f, vmsd, obj, NULL);
+    qemu_fflush(f);
+    if (ret < 0) {
+        error_report("tegra: cannot keep the state of %s through LP0",
+                     object_get_typename(obj));
+    } else {
+        /* Closing the file closes the channel, which frees its data. */
+        k.dev = DEVICE(obj);
+        k.state = g_byte_array_new();
+        g_byte_array_append(k.state, buf->data, buf->usage);
+        g_array_append_val(kept, k);
+    }
+    qemu_fclose(f);
+    object_unref(OBJECT(buf));
+    return 0;
+}
+
+static void tegra_load_external_state(GArray *kept)
+{
+    for (guint i = 0; i < kept->len; i++) {
+        TegraKeptState *k = &g_array_index(kept, TegraKeptState, i);
+        const VMStateDescription *vmsd = DEVICE_GET_CLASS(k->dev)->vmsd;
+        QIOChannelBuffer *buf = qio_channel_buffer_new(k->state->len);
+        QEMUFile *f;
+
+        memcpy(buf->data, k->state->data, k->state->len);
+        buf->usage = k->state->len;
+        f = qemu_file_new_input(QIO_CHANNEL(buf));
+        if (vmstate_load_state(f, vmsd, k->dev, vmsd->version_id) < 0) {
+            error_report("tegra: cannot restore the state of %s after LP0",
+                         object_get_typename(OBJECT(k->dev)));
+        }
+        qemu_fclose(f);
+        object_unref(OBJECT(buf));
+        g_byte_array_unref(k->state);
+    }
+}
+
 static void tegrax1_reset(MachineState *state, ShutdownCause cause)
 {
 //     remote_io_init("10.1.1.3:45312");
@@ -1814,7 +1892,16 @@ static void tegrax1_reset(MachineState *state, ShutdownCause cause)
         tegra_cpu_reset_assert(i);
     }
 
-    qemu_devices_reset(cause);
+    if (tegra_lp0_exit) {
+        g_autoptr(GArray) kept = g_array_new(false, false, sizeof(TegraKeptState));
+
+        tegra_lp0_exit = false;
+        object_child_foreach_recursive(OBJECT(state), tegra_save_external_state, kept);
+        qemu_devices_reset(cause);
+        tegra_load_external_state(kept);
+    } else {
+        qemu_devices_reset(cause);
+    }
 
     tegra_pmc_reset(tegra_pmc_dev, cause);
 

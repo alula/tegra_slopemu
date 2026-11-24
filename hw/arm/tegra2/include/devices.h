@@ -153,5 +153,7 @@ extern void *tegra_ahb_dma_dev;
 
 void tegra_a9mpcore_reset(void);
 void tegra_device_reset(void *dev_);
+/* The SoC is about to be reset to leave LP0; parts outside it keep their state. */
+void tegra_lp0_exit_prepare(void);
 
 #endif // TEGRA_DEVICES_H

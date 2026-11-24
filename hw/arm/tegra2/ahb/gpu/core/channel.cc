@@ -85,6 +85,7 @@ void Channel::submit(uint64_t gpfifo_base, uint32_t entries, uint32_t get, uint3
         }
         process_segment(va, words);
     }
+    flush_pending();
 }
 
 void Channel::process_segment(uint64_t va, uint32_t words)
@@ -327,8 +328,16 @@ void Channel::semaphore(uint32_t control)
     }
 }
 
+void Channel::flush_pending()
+{
+    for (auto &[id, engine] : engines_) {
+        engine->flush_pending();
+    }
+}
+
 void Channel::syncpt_incr(uint32_t id)
 {
+    flush_pending();
     core_.syncpt_incr(id);
 }
 
@@ -343,6 +352,7 @@ bool Channel::mem_write(uint64_t va, const void *buf, size_t len)
 
 bool Channel::release_write(uint64_t va, const void *buf, size_t len)
 {
+    flush_pending();
     core_.targets().flush();
     return mem_write(va, buf, len);
 }

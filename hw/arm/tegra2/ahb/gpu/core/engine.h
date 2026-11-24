@@ -56,6 +56,7 @@ public:
         } else if (shadow_control == kShadowReplay) {
             value = shadow_[method];
         }
+        before_write(method, value);
         regs_[method] = value;
         on_write(method, value);
     }
@@ -64,8 +65,12 @@ public:
 
     /* A macro call has finished executing. */
     virtual void on_macro_done() {}
+    /* Execute work held back for batching, before others look at memory. */
+    virtual void flush_pending() {}
 
 protected:
+    /* Before @value is stored in the registers. */
+    virtual void before_write(uint32_t method, uint32_t value) { (void)method; (void)value; }
     virtual void on_write(uint32_t method, uint32_t value) { (void)method; (void)value; }
 
     void set_reg(uint32_t method, uint32_t value) { regs_[method] = value; }

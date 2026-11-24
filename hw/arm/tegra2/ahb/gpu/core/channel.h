@@ -34,6 +34,8 @@ public:
 
     /* Services for engines. */
     void syncpt_incr(uint32_t id);
+    /* Execute draws the engines held back. */
+    void flush_pending();
     bool mem_write(uint64_t va, const void *buf, size_t len);
     /* A semaphore release: whatever was rendered becomes visible in memory first. */
     bool release_write(uint64_t va, const void *buf, size_t len);

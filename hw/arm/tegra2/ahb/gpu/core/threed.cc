@@ -94,6 +94,22 @@ public:
     }
 
 protected:
+    /*
+     * A draw held back to see whether instances follow executes before
+     * anything that could change what it draws.
+     */
+    void before_write(uint32_t method, uint32_t value) override
+    {
+        if (!draw_pending_) {
+            return;
+        }
+        const bool subsequent_begin = method == kDrawBegin && ((value >> 26) & 3) == 1;
+        const bool keeps_state = reg(method) == value && !is_action(method);
+        if (!subsequent_begin && method != kDrawEnd && !keeps_state) {
+            draw_deferred();
+        }
+    }
+
     void on_write(uint32_t method, uint32_t value) override
     {
         if (i2m_.write(*this, method, value)) {
@@ -157,10 +173,10 @@ protected:
         }
     }
 
-    void on_macro_done() override { draw_deferred(); }
+    void flush_pending() override { draw_deferred(); }
 
 private:
-    enum class DrawMode { General, Instance, InlineIndex };
+    enum class DrawMode { General, InlineIndex };
 
     /*
      * Registers that NVN expects to have these values without writing them,
@@ -198,10 +214,23 @@ private:
         set_default(0x648, 0x405); /* cull face: back */
     }
 
+    /* Methods that act when written, whatever the value. */
+    static bool is_action(uint32_t method)
+    {
+        return (method >= kCbData0 && method < kCbData0 + 16) ||
+               (method >= kFirstEngineMethod && method < kFirstEngineMethod + 0x10) ||
+               (method >= kIndexBuffer32First && method <= kIndexBuffer8Subsequent) ||
+               method == kVertexArrayInstanceFirst || method == kVertexArrayInstanceSubsequent ||
+               method == kDrawInlineIndex || method == kInlineIndex2x16 ||
+               method == kInlineIndex4x8 || method == kSyncptAction ||
+               method == kClearSurface || method == kReportSemaphoreD || method == kFalcon4;
+    }
+
     /*
-     * Draw sequencing as in yuzu's video_core/engines/draw_manager.cpp
-     * (Copyright 2022 yuzu Emulator Project, GPL-2.0-or-later): instanced
-     * draws are begun once per instance and executed as one draw.
+     * An instanced draw is begun and ended once per instance: first with
+     * instance ID 0, then "subsequent" ones. The first draw is held back
+     * until it is clear how many instances follow, and executes once with
+     * all of them, as Ryujinx's DrawManager does.
      */
     void draw_begin(uint32_t value)
     {
@@ -209,56 +238,59 @@ private:
         if (instance_id == 0) {
             draw_deferred();
             instance_count_ = 0;
-            draw_mode_ = DrawMode::General;
-        } else if (instance_id == 1) {
+        } else if (instance_id == 1 && draw_pending_) {
             instance_count_++;
-            draw_mode_ = DrawMode::Instance;
         }
         topology_ = Topology(value & 0xffff);
     }
 
-    void draw_end(uint32_t instance_count = 1, bool force = false)
+    void draw_end()
+    {
+        if (draw_mode_ == DrawMode::InlineIndex) {
+            DrawCall call = make_call(1);
+            call.indexed = true;
+            call.count = inline_indices_.size();
+            call.inline_indices = std::move(inline_indices_);
+            inline_indices_.clear();
+            draw_mode_ = DrawMode::General;
+            draw(call);
+            return;
+        }
+        if (draw_pending_) {
+            /* A subsequent instance: same draw, counted at its begin. */
+            return;
+        }
+        pending_ = make_call(1);
+        pending_.indexed = draw_indexed_;
+        if (pending_.indexed) {
+            set_index_buffer(pending_, reg(kIndexBufferFirst), reg(kIndexBufferCount));
+        } else {
+            pending_.first = reg(kVertexBufferFirst);
+            pending_.count = reg(kVertexBufferCount);
+        }
+        draw_indexed_ = false;
+        draw_pending_ = true;
+    }
+
+    void draw_deferred()
+    {
+        if (!draw_pending_) {
+            return;
+        }
+        draw_pending_ = false;
+        pending_.instance_count = instance_count_ + 1;
+        instance_count_ = 0;
+        draw(pending_);
+    }
+
+    DrawCall make_call(uint32_t instance_count) const
     {
         DrawCall call;
         call.topology = topology_;
         call.instance_count = instance_count;
         call.base_vertex = reg(kGlobalBaseVertex);
         call.base_instance = reg(kGlobalBaseInstance);
-
-        switch (draw_mode_) {
-        case DrawMode::Instance:
-            if (!force) {
-                return;
-            }
-            [[fallthrough]];
-        case DrawMode::General:
-            call.indexed = draw_indexed_;
-            if (call.indexed) {
-                set_index_buffer(call, reg(kIndexBufferFirst), reg(kIndexBufferCount));
-            } else {
-                call.first = reg(kVertexBufferFirst);
-                call.count = reg(kVertexBufferCount);
-            }
-            draw_indexed_ = false;
-            break;
-        case DrawMode::InlineIndex:
-            call.indexed = true;
-            call.count = inline_indices_.size();
-            call.inline_indices = std::move(inline_indices_);
-            inline_indices_.clear();
-            draw_mode_ = DrawMode::General;
-            break;
-        }
-        draw(call);
-    }
-
-    void draw_deferred()
-    {
-        if (draw_mode_ != DrawMode::Instance || instance_count_ == 0) {
-            return;
-        }
-        draw_end(instance_count_ + 1, true);
-        instance_count_ = 0;
+        return call;
     }
 
     void set_index_buffer(DrawCall &call, uint32_t first, uint32_t count) const
@@ -286,15 +318,13 @@ private:
     void draw_array_instanced(uint32_t value, bool subsequent)
     {
         if (!subsequent) {
-            instance_count_ = 1;
+            array_instance_ = 0;
         }
         DrawCall call;
         call.topology = Topology((value >> 28) & 7);
         call.first = value & 0xffff;
         call.count = (value >> 16) & 0xfff;
-        call.base_instance = instance_count_ - 1;
-        draw_mode_ = DrawMode::Instance;
-        instance_count_++;
+        call.base_instance = array_instance_++;
         draw(call);
     }
 
@@ -871,6 +901,9 @@ private:
     Topology topology_ = Topology::Points;
     bool draw_indexed_ = false;
     uint32_t instance_count_ = 0;
+    uint32_t array_instance_ = 0;
+    bool draw_pending_ = false;
+    DrawCall pending_;
     std::vector<uint32_t> inline_indices_;
     ConstBufferBindings const_buffers_;
 };

@@ -137,6 +137,8 @@ typedef struct tegra_pmc_state {
     SysBusDevice parent_obj;
 
     Notifier wakeup;
+    /* WAKE2_STATUS bits of the event that ends LP0, set again after the reset. */
+    uint32_t lp0_wake2_status;
 
     MemoryRegion iomem;
     DEFINE_REG32(cntrl);
@@ -1098,6 +1100,30 @@ static void tegra_pmc_set_cold_reset_regs(Object *obj, Visitor *v, const char *n
     }
 }
 
+#define WAKE2_MASK_OFFSET   0x160
+#define WAKE2_STATUS_OFFSET 0x168
+#define WAKE2_PWR_INT_N     BIT(19) /* wake event 51: the PMIC's interrupt */
+
+/*
+ * The PMIC's interrupt line, PWR_INT_N. In deep power down (LP0) it wakes
+ * the SoC if wake event 51 is enabled, which is how the power button and
+ * the PMIC's RTC alarm wake the console.
+ */
+static void tegra_pmc_pwr_int(void *opaque, int n, int level)
+{
+    tegra_pmc *s = opaque;
+
+    if (!level || !s->dpd_enable.on) {
+        return;
+    }
+    if (!(s->regs[(WAKE2_MASK_OFFSET - 0x160) >> 2] & WAKE2_PWR_INT_N)) {
+        qemu_log_mask(LOG_GUEST_ERROR, "tegra.pmc: PWR_INT_N wake is masked\n");
+        return;
+    }
+    s->lp0_wake2_status |= WAKE2_PWR_INT_N;
+    qemu_system_wakeup_request(QEMU_WAKEUP_REASON_OTHER, NULL);
+}
+
 static void pmc_notify_wakeup(Notifier *notifier, void *data)
 {
     tegra_pmc *s = container_of(notifier, tegra_pmc, wakeup);
@@ -1314,6 +1340,10 @@ void tegra_pmc_reset(DeviceState *dev, ShutdownCause cause)
         s->pllp_wb0_override.reg32 = PLLP_WB0_OVERRIDE_TEGRA2_RESET;
     }
 
+    /* The wake status survives LP0, so the OS can tell what woke it. */
+    s->regs[(WAKE2_STATUS_OFFSET - 0x160) >> 2] |= s->lp0_wake2_status;
+    s->lp0_wake2_status = 0;
+
     // Write the input prop reg values if needed.
     if (cause != SHUTDOWN_CAUSE_GUEST_RESET) {
         for (const QDictEntry *ent = qdict_first(&s->cold_reset_regs); ent; ent = qdict_next(&s->cold_reset_regs, ent)) {
@@ -1354,6 +1384,7 @@ static void tegra_pmc_priv_realize(DeviceState *dev, Error **errp)
 
     s->wakeup.notify = pmc_notify_wakeup;
     qemu_register_wakeup_notifier(&s->wakeup);
+    qdev_init_gpio_in_named(dev, tegra_pmc_pwr_int, "pwr-int", 1);
 
     qemu_register_wakeup_support();
 }

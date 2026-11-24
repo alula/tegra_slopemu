@@ -73,6 +73,7 @@
 /*#include "remote_io.h"*/
 #include "tegra_cpu.h"
 #include "write_tracker.h"
+#include "hw/core/split-irq.h"
 //#include "tegra_trace.h"
 
 //#include "bundle/boot_iram.bin.h"
@@ -1233,7 +1234,14 @@ static void __tegrax1_init(MachineState *machine)
     /* Max77620Pmic */
     tegra_i2c_pmic_dev = tegra_init_pmic(tegra_i2c_get_bus(tegra_idc5_dev), 0x3C, pmic_version);
     /* Its interrupt is PWR_INT_N, EN0 the power button. */
-    qdev_connect_gpio_out_named(DEVICE(tegra_i2c_pmic_dev), "irq", 0, DIRQ(INT_PMU_EXT));
+    /* The PMIC interrupt goes to the interrupt controller and wakes the PMC from LP0. */
+    DeviceState *pmic_irq = qdev_new(TYPE_SPLIT_IRQ);
+    qdev_prop_set_uint32(pmic_irq, "num-lines", 2);
+    object_property_add_child(OBJECT(machine), "pmic-irq", OBJECT(pmic_irq));
+    qdev_realize_and_unref(pmic_irq, NULL, &error_fatal);
+    qdev_connect_gpio_out(pmic_irq, 0, DIRQ(INT_PMU_EXT));
+    qdev_connect_gpio_out(pmic_irq, 1, qdev_get_gpio_in_named(tegra_pmc_dev, "pwr-int", 0));
+    qdev_connect_gpio_out_named(DEVICE(tegra_i2c_pmic_dev), "irq", 0, qdev_get_gpio_in(pmic_irq, 0));
     qdev_connect_gpio_out_named(tegra_buttons_dev, "power", 0,
                                 qdev_get_gpio_in_named(DEVICE(tegra_i2c_pmic_dev), "en0", 0));
 

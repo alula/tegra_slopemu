@@ -72,6 +72,7 @@
 #include "irqs.h"
 /*#include "remote_io.h"*/
 #include "tegra_cpu.h"
+#include "write_tracker.h"
 //#include "tegra_trace.h"
 
 //#include "bundle/boot_iram.bin.h"
@@ -395,13 +396,14 @@ static uint32_t tegra_bootrom[] = {
     TEGRA_PMC_BASE,
 };
 
-static void memory_region_add_and_init_ram(MemoryRegion *mr, const char *name,
-                                           hwaddr offset, uint64_t size, int ro)
+static MemoryRegion *memory_region_add_and_init_ram(MemoryRegion *mr, const char *name,
+                                                    hwaddr offset, uint64_t size, int ro)
 {
     MemoryRegion *ram = g_new0(MemoryRegion, 1);
     memory_region_init_ram(ram, NULL, name, size, &error_abort);
     memory_region_set_readonly(ram, ro);
     memory_region_add_subregion(mr, offset, ram);
+    return ram;
 }
 
 static void tegra_memory_region_add_alias(MemoryRegion *mr, const char *name,
@@ -650,8 +652,9 @@ static void __tegrax1_init(MachineState *machine)
 
     /* Main RAM */
     assert(machine->ram_size <= TEGRA_DRAM_SIZE);
-    memory_region_add_and_init_ram(sysmem, "tegra.dram",
-                                   TEGRA_DRAM_BASE, machine->ram_size, RW);
+    tegra_write_tracker_init(memory_region_add_and_init_ram(sysmem, "tegra.dram",
+                                                            TEGRA_DRAM_BASE,
+                                                            machine->ram_size, RW));
 
     /*memory_region_add_and_init_ram(sysmem, "tegra.hi-vec",
                                    0xffff0000, SZ_64K, RW);*/

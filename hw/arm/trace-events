@@ -85,3 +85,8 @@ bcm4356_event_delivered(uint32_t pktid, uint32_t len, unsigned buffers_left) "bu
 # tegra2/bcm4356/wl.c
 bcm4356_wl_event(uint32_t type, uint32_t status, int enabled) "event %u status %u enabled %d"
 bcm4356_wl_scan(int escan, uint16_t sync_id) "escan %d sync id %u"
+bcm4356_rx(size_t size, unsigned buffers_left) "%zu bytes, %u buffers left"
+bcm4356_rx_full(unsigned buffers, unsigned space) "%u buffers, %u completion slots"
+bcm4356_tx(uint32_t len) "%u bytes"
+bcm4356_irq(uint32_t mbint, uint32_t mask, int level, int msi) "mailboxint 0x%x mask 0x%x level %d msi %d"
+bcm4356_doorbell(void) ""

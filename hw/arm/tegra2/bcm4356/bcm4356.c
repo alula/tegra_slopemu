@@ -335,6 +335,7 @@ static void bcm4356_update_irq(Bcm4356State *s)
     PCIDevice *pdev = PCI_DEVICE(s);
     bool level = (s->mbint & s->mbmask) != 0;
 
+    trace_bcm4356_irq(s->mbint, s->mbmask, level, msi_enabled(pdev) && level && !s->irq_level);
     if (msi_enabled(pdev)) {
         if (level && !s->irq_level) {
             msi_notify(pdev, 0);
@@ -669,6 +670,7 @@ static bool tx_item(Bcm4356State *s, unsigned slot, const uint8_t *item)
         memcpy(frame, item + 8, ETH_HLEN);
         pci_dma_read(PCI_DEVICE(s), ldq_le_p(item + 32), frame + ETH_HLEN, data_len);
         qemu_send_packet(qemu_get_queue(s->nic), frame, ETH_HLEN + data_len);
+        trace_bcm4356_tx(ETH_HLEN + data_len);
     }
     msg_hdr(cpl, MSG_TX_STATUS, item[1], ldl_le_p(item + 4));
     stw_le_p(cpl + 10, slot);
@@ -739,6 +741,7 @@ static ssize_t bcm4356_receive(NetClientState *nc, const uint8_t *buf, size_t si
         return size;
     }
     if (!bcm4356_can_receive(nc)) {
+        trace_bcm4356_rx_full(s->rx_bufs.count, d2h_space(s, RING_RX_CPL));
         return 0;
     }
     fifo_pop(&s->rx_bufs, &b);
@@ -749,6 +752,7 @@ static ssize_t bcm4356_receive(NetClientState *nc, const uint8_t *buf, size_t si
     stw_le_p(cpl + 14, size);
     stw_le_p(cpl + 18, RX_FLAGS_802_3);
     d2h_push(s, RING_RX_CPL, cpl, sizeof(cpl));
+    trace_bcm4356_rx(size, s->rx_bufs.count);
     return size;
 }
 
@@ -906,6 +910,7 @@ static void pcie2_write(Bcm4356State *s, hwaddr off, uint32_t val)
         return;
     }
     case PCIE2_H2D_MAILBOX0:
+        trace_bcm4356_doorbell();
         qemu_bh_schedule(s->bh);
         return;
     case PCIE2_H2D_MAILBOX1:

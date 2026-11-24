@@ -23,6 +23,9 @@
  */
 
 #include "qemu/osdep.h"
+
+/* libslirp 4.9 deprecates the fd-based polling API this file still uses. */
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include "qemu/log.h"
 #include "net/slirp.h"
 

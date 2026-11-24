@@ -96,10 +96,20 @@ static void bm92t36_init(Object *obj)
     qdev_init_gpio_out_named(DEVICE(obj), &s->alert_n, "alert-n", 1);
 }
 
+/* Drive the alert line again: whatever it is wired to may have been reset. */
+static int bm92t36_post_load(void *opaque, int version_id)
+{
+    BM92T36State *s = opaque;
+
+    bm92t36_set_alert(s, s->alert);
+    return 0;
+}
+
 static const VMStateDescription vmstate_bm92t36 = {
     .name = TYPE_BM92T36,
     .version_id = 1,
     .minimum_version_id = 1,
+    .post_load = bm92t36_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_I2C_SLAVE(parent_obj, BM92T36State),
         VMSTATE_INT32(addr, BM92T36State),

@@ -144,13 +144,24 @@ static const VMStateDescription vmstate_touch_slot = {
         VMSTATE_BOOL(touched, struct TouchSlot),
         VMSTATE_BOOL(last_touched, struct TouchSlot),
         VMSTATE_BOOL(updated, struct TouchSlot),
+        VMSTATE_END_OF_LIST()
     }
 };
+
+static void ftm3bd56_update_irq(FTM3BD56State *s);
+
+/* Drive the interrupt line again: whatever it is wired to may have been reset. */
+static int ftm3bd56_post_load(void *opaque, int version_id)
+{
+    ftm3bd56_update_irq(opaque);
+    return 0;
+}
 
 static const VMStateDescription vmstate_ftm3bd56 = {
     .name = "ftm3bd56",
     .version_id = 2,
     .minimum_version_id = 1,
+    .post_load = ftm3bd56_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_I2C_SLAVE(parent_obj, FTM3BD56State),
         VMSTATE_INT32(addr, FTM3BD56State),

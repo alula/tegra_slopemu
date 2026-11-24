@@ -92,10 +92,18 @@ static void max77xpmic_set_en0(void *opaque, int n, int level)
     }
 }
 
+/* Drive the interrupt line again: whatever it is wired to may have been reset. */
+static int max77xpmic_post_load(void *opaque, int version_id)
+{
+    max77xpmic_update_irq(opaque);
+    return 0;
+}
+
 static const VMStateDescription vmstate_max77xpmic = {
     .name = "max77xpmic",
     .version_id = 2,
     .minimum_version_id = 1,
+    .post_load = max77xpmic_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_I2C_SLAVE(parent_obj, MAX77XPMICState),
         VMSTATE_INT8(addr, MAX77XPMICState),

@@ -1077,13 +1077,23 @@ static void sd_blk_read(SDState *sd, uint64_t addr, uint32_t len)
     }
 }
 
-static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
+/*
+ * A failed host write is reported to the guest as a general error in the
+ * next R1 status, rather than looking as if the data was stored.
+ */
+static bool sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
 {
     trace_sdcard_write_block(addr, len);
     addr += sd_bootpart_offset(sd);
-    if (!sd->blk || blk_pwrite(sd->blk, addr, len, sd->data, 0) < 0) {
-        fprintf(stderr, "sd_blk_write: write error on host side\n");
+    int ret = sd->blk ? blk_pwrite(sd->blk, addr, len, sd->data, 0) : -ENOMEDIUM;
+    if (ret < 0) {
+        error_report("sd_blk_write: %s: write of %u bytes at 0x%" PRIx64 " failed: %s",
+                     sd->blk ? blk_name(sd->blk) : "(no medium)", len, addr,
+                     strerror(-ret));
+        sd->card_status |= SD_ERROR;
+        return false;
     }
+    return true;
 }
 
 static void sd_erase(SDState *sd)
@@ -2450,8 +2460,9 @@ static void sd_do_write_byte(SDState *sd, uint8_t value)
         if (sd_generic_write_byte(sd, value)) {
             /* TODO: Check CRC before committing */
             sd->state = sd_programming_state;
-            sd_blk_write(sd, sd->data_start, sd->data_offset);
-            sd->blk_written ++;
+            if (sd_blk_write(sd, sd->data_start, sd->data_offset)) {
+                sd->blk_written++;
+            }
             sd->csd[14] |= 0x40;
             /* Bzzzzzzztt .... Operation complete.  */
             sd->state = sd_transfer_state;
@@ -2476,7 +2487,11 @@ static void sd_do_write_byte(SDState *sd, uint8_t value)
         if (sd->data_offset >= sd->blk_len) {
             /* TODO: Check CRC before committing */
             sd->state = sd_programming_state;
-            sd_blk_write(sd, sd->data_start, sd->data_offset);
+            if (!sd_blk_write(sd, sd->data_start, sd->data_offset)) {
+                /* End the transfer: no later block may land after a lost one. */
+                sd->state = sd_transfer_state;
+                break;
+            }
             sd->blk_written++;
             sd->data_start += sd->blk_len;
             sd->data_offset = 0;

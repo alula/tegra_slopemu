@@ -44,6 +44,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(NxJoyconState, CHARDEV_NX_JOYCON)
 #define SPI_PAIRING      0x2000
 #define SPI_SERIAL       0x6000
 #define SPI_DEVICE_TYPE  0x6012
+#define SPI_BOARD_REV    0x6013
 #define SPI_COLOR_INFO   0x601B
 #define SPI_IMU_CAL      0x6020
 #define SPI_STICK_CAL    0x603D
@@ -298,8 +299,9 @@ static void jc_subcmd(NxJoyconState *s, uint8_t subcmd, const uint8_t *d,
         jc_pairing(s, d, len);
         return;
     case 0x02: /* device info */
-        out[0] = 0x04; /* firmware 4.33 */
-        out[1] = 0x33;
+        /* Firmware 4.20, what HOS 21's ControllerFirmware ships. */
+        out[0] = 0x04;
+        out[1] = 0x20;
         out[2] = s->right ? 0x02 : 0x01;
         out[3] = 0x02;
         memcpy(&out[4], s->mac, 6);
@@ -344,12 +346,13 @@ static void jc_subcmd(NxJoyconState *s, uint8_t subcmd, const uint8_t *d,
         return;
     case 0x21: /* MCU (NFC/IR) configuration */
         /*
-         * Answered with the MCU's status: report 1, firmware 3.5, state 1
-         * (standby), and a CRC-8 (polynomial 0x07) of the block.
+         * Answered with the MCU's status: report 1, firmware 9.32 (HOS 21
+         * wants at least 6.26 and updates older ones), state 1 (standby),
+         * and a CRC-8 (polynomial 0x07) of the block.
          */
         out[0] = 0x01;
-        out[4] = 0x03;
-        out[6] = 0x05;
+        out[4] = 0x09;
+        out[6] = 0x20;
         out[7] = 0x01;
         out[33] = crc8(0x07, out, 33);
         jc_send_subcmd_reply(s, subcmd, 0xA0, out, 34);
@@ -518,6 +521,31 @@ void nx_joycon_connect_detect(Chardev *chr, qemu_irq detect_n)
 }
 
 /* An SPI image like a factory one, for when there is no dump. */
+/*
+ * A serial number as Switchbrew's Product Information describes: "X", the
+ * model (B: Joy-Con L, C: Joy-Con R), a region letter, ten digits and a
+ * check digit, stored after two NUL bytes.
+ */
+static void jc_make_serial(NxJoyconState *s, uint8_t *out)
+{
+    char serial[15];
+    int odd = 0, even = 0, check;
+
+    snprintf(serial, sizeof(serial), "X%cL%010u", s->right ? 'C' : 'B',
+             (unsigned)s->mac[5]);
+    for (int i = 0; i < 10; i++) {
+        if (i % 2 == 0) {
+            odd += serial[3 + i] - '0';
+        } else {
+            even += serial[3 + i] - '0';
+        }
+    }
+    check = (3 * even + odd) % 10;
+    serial[13] = '0' + (check ? 10 - check : 0);
+    memset(out, 0, 16);
+    memcpy(out + 2, serial, 14);
+}
+
 static void jc_make_spi(NxJoyconState *s)
 {
     static const uint8_t stick_params[18] = {
@@ -528,12 +556,14 @@ static void jc_make_spi(NxJoyconState *s)
     uint8_t *cal = &spi[SPI_STICK_CAL + (s->right ? 9 : 0)];
 
     memset(spi, 0xFF, JC_SPI_SIZE);
+    jc_make_serial(s, &spi[SPI_SERIAL]);
     spi[SPI_DEVICE_TYPE] = s->right ? 0x02 : 0x01;
+    spi[SPI_BOARD_REV] = 0xA0;
     spi[SPI_COLOR_INFO] = 0x01;
     memset(&spi[SPI_IMU_CAL], 0, 24);
     for (int i = 0; i < 3; i++) {
         stw_le_p(&spi[SPI_IMU_CAL + 6 + i * 2], 0x4000);  /* accel 1 g */
-        stw_le_p(&spi[SPI_IMU_CAL + 18 + i * 2], 0x343B); /* gyro scale */
+        stw_le_p(&spi[SPI_IMU_CAL + 18 + i * 2], 0x3BE7); /* gyro scale */
     }
     /* Stick center 0x800, travel 0x600 each way; the left stick stores
      * max, center, min, the right center, min, max. */
@@ -552,9 +582,12 @@ static void jc_make_spi(NxJoyconState *s)
     } else {
         memcpy(&spi[SPI_COLORS], "\x0A\xB9\xE6\x00\x1E\x1E", 6);
     }
-    memset(&spi[SPI_IMU_PARAMS], 0, 6);
-    memcpy(&spi[SPI_STICK_PARAMS + (s->right ? 18 : 0)], stick_params,
-           sizeof(stick_params));
+    /* 6-axis horizontal offsets, as on retail units. */
+    memcpy(&spi[SPI_IMU_PARAMS], s->right ? "\x5E\x01\x00\x00\x0F\xF0" :
+                                            "\x50\xFD\x00\x00\xC6\x0F", 6);
+    /* Both copies of the stick parameters hold the same data. */
+    memcpy(&spi[SPI_STICK_PARAMS], stick_params, sizeof(stick_params));
+    memcpy(&spi[SPI_STICK_PARAMS + 18], stick_params, sizeof(stick_params));
 }
 
 Chardev *nx_joycon_new(const char *id, bool right, const char *spi_file,

@@ -59,6 +59,7 @@
 #include "joycon/joycon.h"
 #include "apb/uart/uart.h"
 #include "apb/pmc/pmc.h"
+#include "ppsb/car/car.h"
 #include "ahb/sb/sb.h"
 #include "ppsb/evp/evp.h"
 #include "apb/fuse/fuse.h"
@@ -1820,6 +1821,13 @@ static void tegrax1_reset(MachineState *state, ShutdownCause cause)
     // If IROM isn't being run during cold-boot, do the same PMC write which IROM would normally handle.
     if ((state->firmware == NULL || !tegra_evp_is_cold_bpmp_reset_vector_default()) && cause != SHUTDOWN_CAUSE_GUEST_RESET) {
         tegra_pmc_set_crypto_op(0);
+        /*
+         * IROM also takes the PLLP_OUT1-4 dividers out of reset. HOS's pcv
+         * compares the clock rates before and after SC7, whose exit does
+         * run IROM, and aborts if PLLP_OUT3/4 changed.
+         */
+        tegra_car_orr_reg(tegra_car_dev, PLLP_OUTA_OFFSET, BIT(0), 4);
+        tegra_car_orr_reg(tegra_car_dev, PLLP_OUTB_OFFSET, BIT(16) | BIT(0), 4);
     }
 
     tegra_evp_reset(tegra_evp_dev, cause);

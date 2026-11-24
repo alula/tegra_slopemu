@@ -9,10 +9,13 @@ Build
 
   cd tegra2_qemu
   mkdir build && cd build
-  ../configure --target-list=aarch64-softmmu,arm-softmmu --enable-gcrypt
+  ../configure --target-list=aarch64-softmmu,arm-softmmu --enable-gcrypt --enable-sdl3
   make # Or ninja
 
 gcrypt is required for using raw RSA messages.
+sdl3 is required for the imgui ui
+
+if you're on ARM macOS you can add `--enable-hvf`
 
 ==========
 Run Tegra2

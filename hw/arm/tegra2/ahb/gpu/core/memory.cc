@@ -14,65 +14,79 @@ namespace tegra_gpu {
 namespace {
 
 constexpr unsigned kVaBits = 38;
-constexpr uint64_t kBigPageRegionStart = 16ULL << 30;
 
 } // namespace
 
 std::optional<uint64_t> GpuMemory::translate(uint64_t va, bool is_write, uint64_t &page_left)
 {
-    /* TODO: pick the page table by PDE validity rather than by VA range. */
-    const unsigned pte_shift = va >= kBigPageRegionStart ? (big_page_64k_ ? 16 : 17) : 12;
-    const uint64_t page_mask = (1ULL << pte_shift) - 1;
-    const uint64_t tag = va >> pte_shift;
-    TlbEntry &entry = tlb_[tag % tlb_.size()];
+    const unsigned big_shift = big_page_64k_ ? 16 : 17;
+    const TlbEntry *found = nullptr;
 
-    if (entry.tag != tag) {
-        if (!walk(va, pte_shift, entry)) {
+    /* The page may be small or big; a TLB entry knows which. */
+    for (unsigned shift : { kSmallPageShift, big_shift }) {
+        const TlbEntry &entry = tlb_[tlb_index(va, shift)];
+        if (entry.tag == (va >> shift) && entry.shift == shift) {
+            found = &entry;
+            break;
+        }
+    }
+    if (!found) {
+        TlbEntry entry;
+        if (!walk(va, entry)) {
             return std::nullopt;
         }
-        entry.tag = tag;
+        found = &(tlb_[tlb_index(va, entry.shift)] = entry);
     }
-    if (is_write ? !entry.writable : !entry.readable) {
+    if (is_write ? !found->writable : !found->readable) {
         return std::nullopt;
     }
+    const uint64_t page_mask = (1ULL << found->shift) - 1;
     page_left = (page_mask + 1) - (va & page_mask);
-    return entry.pa | (va & page_mask);
+    return found->pa | (va & page_mask);
 }
 
-std::optional<uint64_t> GpuMemory::walk(uint64_t va, unsigned pte_shift, TlbEntry &entry)
+/*
+ * A PDE points to a small page table, a big page table or both; a VA is
+ * mapped by whichever has a valid PTE for it.
+ */
+bool GpuMemory::walk(uint64_t va, TlbEntry &entry)
 {
     const unsigned pde_shift = big_page_64k_ ? 26 : 27;
+    const unsigned big_shift = big_page_64k_ ? 16 : 17;
     const uint64_t pde_index = (va & ((1ULL << kVaBits) - 1)) >> pde_shift;
-    const uint64_t pte_index = (va & ((1ULL << pde_shift) - 1)) >> pte_shift;
+    const uint64_t in_pde = va & ((1ULL << pde_shift) - 1);
 
     uint32_t pde[2];
     if (!host_.phys_read(host_.opaque, pdb_ + pde_index * 8, pde, sizeof(pde))) {
-        return std::nullopt;
+        return false;
     }
 
-    uint64_t pt_base;
-    if ((pde[0] & 0x1) && (pde[1] & 0x8)) {
-        /* Big page table, video memory aperture, volatile. */
-        pt_base = uint64_t(pde[0] >> 4) << 12;
-    } else if ((pde[1] & 0x1) && (pde[1] & 0x4)) {
+    struct {
+        bool valid;
+        uint64_t base;
+        unsigned shift;
+    } tables[2] = {
         /* Small page table, video memory aperture, volatile. */
-        pt_base = uint64_t(pde[1] >> 4) << 12;
-    } else {
-        return std::nullopt;
+        { (pde[1] & 0x1) && (pde[1] & 0x4), uint64_t(pde[1] >> 4) << 12, kSmallPageShift },
+        /* Big page table, video memory aperture, volatile. */
+        { (pde[0] & 0x1) && (pde[1] & 0x8), uint64_t(pde[0] >> 4) << 12, big_shift },
+    };
+    for (const auto &t : tables) {
+        uint32_t pte[2];
+        if (!t.valid ||
+            !host_.phys_read(host_.opaque, t.base + (in_pde >> t.shift) * 8, pte, sizeof(pte)) ||
+            !(pte[0] & 0x1)) {
+            continue;
+        }
+        entry.tag = va >> t.shift;
+        entry.shift = t.shift;
+        /* Read-only, or read disabled. */
+        entry.writable = !(pte[0] & 0x4);
+        entry.readable = !(pte[1] & 0x40000000);
+        entry.pa = uint64_t(pte[0] >> 4) << 12;
+        return true;
     }
-
-    uint32_t pte[2];
-    if (!host_.phys_read(host_.opaque, pt_base + pte_index * 8, pte, sizeof(pte))) {
-        return std::nullopt;
-    }
-    if (!(pte[0] & 0x1)) {
-        return std::nullopt;
-    }
-    /* Read-only, or read disabled. */
-    entry.writable = !(pte[0] & 0x4);
-    entry.readable = !(pte[1] & 0x40000000);
-    entry.pa = uint64_t(pte[0] >> 4) << 12;
-    return entry.pa;
+    return false;
 }
 
 template <typename F>

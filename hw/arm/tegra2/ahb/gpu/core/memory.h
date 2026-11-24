@@ -57,14 +57,21 @@ public:
     std::optional<uint64_t> translate(uint64_t va, bool is_write, uint64_t &page_left);
 
 private:
+    static constexpr unsigned kSmallPageShift = 12;
+
     struct TlbEntry {
-        uint64_t tag = UINT64_MAX; /* va >> page shift */
+        uint64_t tag = UINT64_MAX; /* va >> shift */
+        unsigned shift = 0;        /* of the page size */
         uint64_t pa = 0;
         bool readable = false;
         bool writable = false;
     };
 
-    std::optional<uint64_t> walk(uint64_t va, unsigned pte_shift, TlbEntry &entry);
+    size_t tlb_index(uint64_t va, unsigned shift) const
+    {
+        return ((va >> shift) ^ shift) % tlb_.size();
+    }
+    bool walk(uint64_t va, TlbEntry &entry);
     template <typename F> bool access(uint64_t va, size_t len, bool is_write, F &&fn);
 
     const TegraGpuHost &host_;

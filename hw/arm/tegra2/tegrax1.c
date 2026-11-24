@@ -58,6 +58,7 @@
 #include "ahb/host1x/modules/tsec/tsec.h"
 #include "joycon/joycon.h"
 #include "apb/uart/uart.h"
+#include "pcie/pcie.h"
 #include "apb/pmc/pmc.h"
 #include "ppsb/car/car.h"
 #include "ahb/sb/sb.h"
@@ -849,7 +850,11 @@ static void __tegrax1_init(MachineState *machine)
     tegra_emc1_dev = tegra_init_obj_simple(TEGRA_EMC1_BASE, NULL, "tegra.emc", true);
 
     /* PCIE */
-    tegra_pcie_dev = tegra_init_dummyio(IO_PCIE_PHYS, SZ_256K, "tegra.pcie", false);
+    tegra_pcie_dev = qdev_new(TYPE_TEGRA_PCIE);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(tegra_pcie_dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(tegra_pcie_dev), 0, IO_PCIE_PHYS);
+    sysbus_connect_irq(SYS_BUS_DEVICE(tegra_pcie_dev), 0, DIRQ(INT_PCIE_INTR));
+    sysbus_connect_irq(SYS_BUS_DEVICE(tegra_pcie_dev), 1, DIRQ(INT_PCIE_MSI));
 
     /* SATA */
     tegra_sata_dev = tegra_init_dummyio(TEGRA_SATA_BASE, TEGRA_SATA_SIZE, "tegra.sata", true);

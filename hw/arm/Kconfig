@@ -717,6 +717,7 @@ config TEGRA2
     bool
     select I2C
     select SPLIT_IRQ
+    select PCI_EXPRESS
     select SDHCI
     select SERIAL
     select LAN9118

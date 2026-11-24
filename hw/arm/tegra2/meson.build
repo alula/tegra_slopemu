@@ -76,6 +76,7 @@ arm_ss.add(files(
   'trace.c',
 
   'dummyio/dummyio.c',
+  'pcie/pcie.c',
   'bm92t36/bm92t36.c',
   'buttons/buttons.c',
   'joycon/joycon.c',

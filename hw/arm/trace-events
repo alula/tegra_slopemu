@@ -75,3 +75,13 @@ xen_enable_tpm(uint64_t addr) "Connected tpmdev at address 0x%"PRIx64
 
 # bcm2838.c
 bcm2838_gic_set_irq(int irq, int level) "gic irq:%d lvl:%d"
+
+# tegra2/bcm4356/bcm4356.c
+bcm4356_firmware_start(uint32_t shared) "shared structure at 0x%x"
+bcm4356_ctrl_msg(uint8_t type, uint32_t request_id) "type 0x%02x request 0x%x"
+bcm4356_ioctl(uint32_t cmd, const char *iovar, int status, uint32_t in_len, uint32_t out_len) "cmd %u %s: status %d, in %u, out %u"
+bcm4356_event_delivered(uint32_t pktid, uint32_t len, unsigned buffers_left) "buffer 0x%x, %u bytes, %u buffers left"
+
+# tegra2/bcm4356/wl.c
+bcm4356_wl_event(uint32_t type, uint32_t status, int enabled) "event %u status %u enabled %d"
+bcm4356_wl_scan(int escan, uint16_t sync_id) "escan %d sync id %u"

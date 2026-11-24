@@ -59,6 +59,7 @@
 #include "joycon/joycon.h"
 #include "apb/uart/uart.h"
 #include "pcie/pcie.h"
+#include "hw/pci/pci.h"
 #include "apb/pmc/pmc.h"
 #include "ppsb/car/car.h"
 #include "ahb/sb/sb.h"
@@ -855,6 +856,10 @@ static void __tegrax1_init(MachineState *machine)
     sysbus_mmio_map(SYS_BUS_DEVICE(tegra_pcie_dev), 0, IO_PCIE_PHYS);
     sysbus_connect_irq(SYS_BUS_DEVICE(tegra_pcie_dev), 0, DIRQ(INT_PCIE_INTR));
     sysbus_connect_irq(SYS_BUS_DEVICE(tegra_pcie_dev), 1, DIRQ(INT_PCIE_MSI));
+    /* The Wi-Fi chip, behind root port 1. */
+    PCIDevice *wifi = pci_new(PCI_DEVFN(0, 0), "bcm4356");
+    qemu_configure_nic_device(DEVICE(wifi), true, NULL);
+    pci_realize_and_unref(wifi, tegra_pcie_get_bus(tegra_pcie_dev), &error_fatal);
 
     /* SATA */
     tegra_sata_dev = tegra_init_dummyio(TEGRA_SATA_BASE, TEGRA_SATA_SIZE, "tegra.sata", true);

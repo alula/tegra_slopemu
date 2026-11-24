@@ -2121,7 +2121,9 @@ typedef union disp_disp_color_control_u {
         unsigned int disp_color_swap:1;     /* Display Color Swap 0= RGB (normal) 1= BGR (red-blue reverse) 0 = RGB 1 = BGR */
         unsigned int blank_color:1;         /* Blank Color 0= zeros 1= ones Non Base Color applies to least significant color bits which are not part of base color and it has higher priority over Border Color but lower priority over Blank color */
         unsigned int non_base_color:1;      /* Non Base Color 0= zeros 1= ones MD0-3 signals are general purpose mode signals that can be output in various pins (see Pin Output Select) to configure the display device. These bits are effective at start of frame. Typically these can be programmed in shadow register which takes effect on the next frame */
-        unsigned int undefined_bits_19_23:5;
+        unsigned int undefined_bit_19:1;
+        unsigned int cmu_enable:1;          /* T210: color management unit, 0 = DISABLE 1 = ENABLE */
+        unsigned int undefined_bits_21_23:3;
         unsigned int lcd_md0:1;             /* LCD Mode 0 signal  0 = LOW 1 = HIGH */
         unsigned int lcd_md1:1;             /* LCD Mode 1 signal  0 = LOW 1 = HIGH */
         unsigned int lcd_md2:1;             /* LCD Mode 2 signal  0 = LOW 1 = HIGH */

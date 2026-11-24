@@ -49,6 +49,11 @@ typedef struct display_window {
     win_common_regs regs_active;
     win_common_regs regs_assembly;
     int caps;
+    /* What @pixels were fetched with, to fetch again only after a change. */
+    win_common_regs regs_fetched;
+    uint64_t write_seq;
+    bool fetched;
+    bool shown; /* enabled when last composed */
 } display_window;
 
 void init_window(display_window *win, int caps);
@@ -56,6 +61,7 @@ void reset_window(display_window *win);
 uint32_t read_window(display_window *win, uint32_t offset, int st);
 void write_window(display_window *win, uint32_t offset, uint32_t value, int st);
 void latch_window_assembly(display_window *win);
-void refresh_window(display_window *win);
+/* Copy the window's pixels from guest memory; false if they are unchanged. */
+bool refresh_window(display_window *win);
 
 #endif // TEGRA_DC_WIN_H

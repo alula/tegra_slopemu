@@ -87,6 +87,18 @@ static uint32_t win_common_read(void *regs, uint32_t offset)
     case WIN_HP_FETCH_CONTROL_OFFSET:
         ret = win->win_hp_fetch_control.reg32;
         break;
+    case WIN_BLEND_LAYER_CONTROL_OFFSET:
+        ret = win->win_blend_layer_control.reg32;
+        break;
+    case WIN_BLEND_MATCH_SELECT_OFFSET:
+        ret = win->win_blend_match_select.reg32;
+        break;
+    case WIN_BLEND_NOMATCH_SELECT_OFFSET:
+        ret = win->win_blend_nomatch_select.reg32;
+        break;
+    case WIN_BLEND_ALPHA_1BIT_OFFSET:
+        ret = win->win_blend_alpha_1bit.reg32;
+        break;
     case WINBUF_START_ADDR_OFFSET:
     case WINBUF_START_ADDR_NS_OFFSET:
         ret = win->winbuf_start_addr.reg32;
@@ -189,6 +201,18 @@ static void win_common_write(void *regs, uint32_t offset, uint32_t value)
     case WIN_HP_FETCH_CONTROL_OFFSET:
         win->win_hp_fetch_control.reg32 = value;
         break;
+    case WIN_BLEND_LAYER_CONTROL_OFFSET:
+        win->win_blend_layer_control.reg32 = value;
+        break;
+    case WIN_BLEND_MATCH_SELECT_OFFSET:
+        win->win_blend_match_select.reg32 = value;
+        break;
+    case WIN_BLEND_NOMATCH_SELECT_OFFSET:
+        win->win_blend_nomatch_select.reg32 = value;
+        break;
+    case WIN_BLEND_ALPHA_1BIT_OFFSET:
+        win->win_blend_alpha_1bit.reg32 = value;
+        break;
     case WINBUF_START_ADDR_OFFSET:
     case WINBUF_START_ADDR_NS_OFFSET:
         win->winbuf_start_addr.reg32 = value;
@@ -247,6 +271,10 @@ static void win_common_reset(void *regs)
     win->win_blend_2win_c.reg32 = WIN_BLEND_2WIN_C_RESET;
     win->win_blend_3win_ac.reg32 = WIN_BLEND_3WIN_AC_RESET;
     win->win_hp_fetch_control.reg32 = WIN_HP_FETCH_CONTROL_RESET;
+    win->win_blend_layer_control.reg32 = WIN_BLEND_LAYER_CONTROL_RESET;
+    win->win_blend_match_select.reg32 = WIN_BLEND_SELECT_RESET;
+    win->win_blend_nomatch_select.reg32 = WIN_BLEND_SELECT_RESET;
+    win->win_blend_alpha_1bit.reg32 = WIN_BLEND_ALPHA_1BIT_RESET;
     win->winbuf_start_addr.reg32 = WINBUF_START_ADDR_RESET;
     win->winbuf_addr_h_offset.reg32 = WINBUF_ADDR_H_OFFSET_RESET;
     win->winbuf_addr_v_offset.reg32 = WINBUF_ADDR_V_OFFSET_RESET;

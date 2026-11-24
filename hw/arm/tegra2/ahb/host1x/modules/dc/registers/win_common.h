@@ -290,6 +290,53 @@ typedef union win_hp_fetch_control_u {
     uint32_t reg32;
 } win_hp_fetch_control_t;
 
+/* T210 window blending, see the TRM's DC_<A/B/C>_WIN_<AD/BD/CD>_BLEND_* registers. */
+#define WIN_BLEND_LAYER_CONTROL_OFFSET 0x716
+#define WIN_BLEND_LAYER_CONTROL_RESET  0x01000000
+typedef union win_blend_layer_control_u {
+    struct {
+        unsigned int window_layer_depth:8;  /* Lower is nearer the front */
+        unsigned int k1:8;
+        unsigned int k2:8;
+        unsigned int blend_bypass:1;        /* 0 = BLEND_ENABLE 1 = BLEND_BYPASS */
+        unsigned int color_key_select:3;    /* 0 = NONE */
+        unsigned int undefined_bits_28_31:4;
+    };
+
+    uint32_t reg32;
+} win_blend_layer_control_t;
+
+/* Blend factor selections, for the 0x717 (MATCH) and 0x718 (NOMATCH) registers. */
+#define WIN_BLEND_MATCH_SELECT_OFFSET   0x717
+#define WIN_BLEND_NOMATCH_SELECT_OFFSET 0x718
+#define WIN_BLEND_SELECT_RESET          0x00000000
+typedef union win_blend_select_u {
+    struct {
+        unsigned int src_color:3;           /* 0 = ZERO 1 = ONE 2 = K1 3 = K1_TIMES_DST 4 = NEG_K1_TIMES_DST 5 = K1_TIMES_SRC */
+        unsigned int undefined_bit_3:1;
+        unsigned int dst_color:3;           /* 0 = ZERO 1 = ONE 2 = K1 3 = K2 4 = K1_TIMES_DST 5 = NEG_K1_TIMES_DST 6 = NEG_K1_TIMES_SRC 7 = NEG_K1 */
+        unsigned int undefined_bit_7:1;
+        unsigned int src_alpha:2;           /* 0 = ZERO 1 = K1 2 = K2 */
+        unsigned int undefined_bits_10_11:2;
+        unsigned int dst_alpha:2;           /* 0 = ZERO 1 = ONE 2 = NEG_K1_TIMES_SRC 3 = K2 */
+        unsigned int undefined_bits_14_31:18;
+    };
+
+    uint32_t reg32;
+} win_blend_select_t;
+
+#define WIN_BLEND_ALPHA_1BIT_OFFSET 0x719
+#define WIN_BLEND_ALPHA_1BIT_RESET  0x00000000
+typedef union win_blend_alpha_1bit_u {
+    struct {
+        unsigned int weight0:8;             /* Alpha for pixels with the alpha bit clear */
+        unsigned int weight1:8;             /* Alpha for pixels with the alpha bit set */
+        unsigned int undefined_bits_16_31:16;
+    };
+
+    uint32_t reg32;
+} win_blend_alpha_1bit_t;
+
 #define WINBUF_START_ADDR_OFFSET 0x800
 #define WINBUF_START_ADDR_RESET  0x00000000
 typedef union winbuf_start_addr_u {
@@ -447,6 +494,10 @@ typedef struct win_common_regs {
     DEFINE_REG32(win_blend_2win_c);
     DEFINE_REG32(win_blend_3win_ac);
     DEFINE_REG32(win_hp_fetch_control);
+    DEFINE_REG32(win_blend_layer_control);
+    win_blend_select_t win_blend_match_select;
+    win_blend_select_t win_blend_nomatch_select;
+    DEFINE_REG32(win_blend_alpha_1bit);
     DEFINE_REG32(win_uv_buf_stride);
     DEFINE_REG32(winbuf_start_addr_u);
     DEFINE_REG32(winbuf_start_addr_v);

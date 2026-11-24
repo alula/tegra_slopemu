@@ -61,6 +61,23 @@ typedef struct tegra_dc_state {
     uint32_t disp_width;
     uint32_t disp_height;
     int32_t rotate;
+    uint32_t shown_background;
+    pixman_image_t *canvas; /* windows are blended here */
+
+    /*
+     * Color management unit (TRM 25.3.14): each component goes through
+     * LUT1 (8 to 12 bits), the CSC matrix, then LUT2 (back to 8 bits).
+     * HOS fades its boot logo by rewriting LUT2.
+     */
+    struct {
+        uint32_t csc[9];    /* KRR, KGR, KBR, KRG, KGG, KBG, KRB, KGB, KBB */
+        uint32_t lut_mask;
+        uint32_t lut1_reg, lut2_reg;
+        uint16_t lut1[3][256];
+        uint8_t lut2[3][1024];
+        uint64_t gen;       /* changes with any of the above */
+        uint64_t shown_gen;
+    } cmu;
 
     MemoryRegion iomem;
 
@@ -78,6 +95,131 @@ typedef struct tegra_dc_state {
     ptimer_state *ptimer;
 } tegra_dc;
 
+enum {
+    DC_COM_CMU_CSC_KRR = 0x32a, /* through KBB at 0x332 */
+    DC_COM_CMU_LUT_MASK = 0x333,
+    DC_COM_CMU_LUT1 = 0x336,
+    DC_COM_CMU_LUT2 = 0x337,
+};
+
+static uint32_t tegra_dc_cmu_read(tegra_dc *s, uint32_t offset)
+{
+    switch (offset) {
+    case DC_COM_CMU_CSC_KRR ... DC_COM_CMU_CSC_KRR + 8:
+        return s->cmu.csc[offset - DC_COM_CMU_CSC_KRR];
+    case DC_COM_CMU_LUT_MASK:
+        return s->cmu.lut_mask;
+    case DC_COM_CMU_LUT1:
+        return s->cmu.lut1_reg;
+    case DC_COM_CMU_LUT2:
+        return s->cmu.lut2_reg;
+    default:
+        return 0;
+    }
+}
+
+static void tegra_dc_cmu_write(tegra_dc *s, uint32_t offset, uint32_t value)
+{
+    uint32_t mask;
+
+    switch (offset) {
+    case DC_COM_CMU_CSC_KRR ... DC_COM_CMU_CSC_KRR + 8:
+        s->cmu.csc[offset - DC_COM_CMU_CSC_KRR] = value & 0x3ff;
+        break;
+    case DC_COM_CMU_LUT_MASK:
+        s->cmu.lut_mask = value & 0x303;
+        break;
+    case DC_COM_CMU_LUT1:
+        /* Data in 27:16, address in 7:0; the mask picks the channel, 0 is all. */
+        s->cmu.lut1_reg = value & 0xff;
+        mask = s->cmu.lut_mask & 3;
+        for (int c = 0; c < 3; c++) {
+            if (!mask || mask == c + 1) {
+                s->cmu.lut1[c][value & 0xff] = (value >> 16) & 0xfff;
+            }
+        }
+        break;
+    case DC_COM_CMU_LUT2:
+        /* Data in 23:16, address in 9:0. */
+        s->cmu.lut2_reg = value & 0x3ff;
+        mask = (s->cmu.lut_mask >> 8) & 3;
+        for (int c = 0; c < 3; c++) {
+            if (!mask || mask == c + 1) {
+                s->cmu.lut2[c][value & 0x3ff] = (value >> 16) & 0xff;
+            }
+        }
+        break;
+    default:
+        return;
+    }
+    s->cmu.gen++;
+}
+
+/* 12-bit component to LUT2 index: full precision below 512, then 8.1. */
+static inline uint32_t tegra_dc_cmu_zone(uint32_t c)
+{
+    return c >= 512 ? (c >> 3) + 512 - 64 : c;
+}
+
+static inline int32_t tegra_dc_cmu_coef(uint32_t k)
+{
+    return (int32_t)(k << 22) >> 22; /* signed 1.8 */
+}
+
+/* Run the composed picture (a8r8g8b8) through the CMU. */
+static void tegra_dc_apply_cmu(tegra_dc *s, pixman_image_t *image)
+{
+    int w = pixman_image_get_width(image), h = pixman_image_get_height(image);
+    int stride = pixman_image_get_stride(image) / 4;
+    uint32_t *data = pixman_image_get_data(image);
+    int32_t k[9];
+    bool diagonal = true;
+    uint8_t map[3][256];
+
+    for (int i = 0; i < 9; i++) {
+        k[i] = tegra_dc_cmu_coef(s->cmu.csc[i]);
+        if (i % 4 && k[i]) {
+            diagonal = false;
+        }
+    }
+    /* out[o] = sat(sum over i of k[3 * o + i] * in[i]), in and out R, G, B */
+    if (diagonal) {
+        for (int c = 0; c < 3; c++) {
+            for (int v = 0; v < 256; v++) {
+                int32_t x = (k[4 * c] * (int32_t)s->cmu.lut1[c][v]) >> 8;
+
+                map[c][v] = s->cmu.lut2[c][tegra_dc_cmu_zone(MIN(MAX(x, 0), 4095))];
+            }
+        }
+    }
+    for (int j = 0; j < h; j++) {
+        for (int i = 0; i < w; i++) {
+            uint32_t *p = &data[j * stride + i];
+            uint32_t in[3] = { (*p >> 16) & 0xff, (*p >> 8) & 0xff, *p & 0xff };
+            uint32_t out[3];
+
+            if (diagonal) {
+                for (int c = 0; c < 3; c++) {
+                    out[c] = map[c][in[c]];
+                }
+            } else {
+                int32_t l[3];
+
+                for (int c = 0; c < 3; c++) {
+                    l[c] = s->cmu.lut1[c][in[c]];
+                }
+                for (int o = 0; o < 3; o++) {
+                    int32_t x = (k[3 * o] * l[0] + k[3 * o + 1] * l[1] +
+                                 k[3 * o + 2] * l[2]) >> 8;
+
+                    out[o] = s->cmu.lut2[o][tegra_dc_cmu_zone(MIN(MAX(x, 0), 4095))];
+                }
+            }
+            *p = (*p & 0xff000000) | (out[0] << 16) | (out[1] << 8) | out[2];
+        }
+    }
+}
+
 static uint64_t tegra_dc_priv_read(void *opaque, hwaddr offset,
                                    unsigned size)
 {
@@ -88,7 +230,11 @@ static uint64_t tegra_dc_priv_read(void *opaque, hwaddr offset,
     offset >>= 2;
 
     switch (offset) {
-    case 0x0 ... 0x4FF:
+    case DC_COM_CMU_CSC_KRR ... DC_COM_CMU_LUT2:
+        ret = tegra_dc_cmu_read(s, offset);
+        break;
+    case 0x0 ... DC_COM_CMU_CSC_KRR - 1:
+    case DC_COM_CMU_LUT2 + 1 ... 0x4FF:
         if (offset < 0x80 || offset >= 0x300)
             ret = dc_handler.read(&s->dc, offset);
         else if (tegra_board >= TEGRAX1_BOARD) {
@@ -200,7 +346,18 @@ static void tegra_dc_priv_write(void *opaque, hwaddr offset,
     offset >>= 2;
 
     switch (offset) {
-    case 0x0 ... 0x4FF:
+    case DC_COM_CMU_CSC_KRR ... DC_COM_CMU_LUT2:
+        TRACE_WRITE(s->iomem.addr, offset, old, value);
+        tegra_dc_cmu_write(s, offset, value);
+        break;
+    case DISP_DISP_COLOR_CONTROL_OFFSET:
+        TRACE_WRITE(s->iomem.addr, offset, old, value);
+        dc_handler.write(&s->dc, offset, value);
+        s->cmu.gen++;
+        break;
+    case 0x0 ... DC_COM_CMU_CSC_KRR - 1:
+    case DC_COM_CMU_LUT2 + 1 ... DISP_DISP_COLOR_CONTROL_OFFSET - 1:
+    case DISP_DISP_COLOR_CONTROL_OFFSET + 1 ... 0x4FF:
         TRACE_WRITE(s->iomem.addr, offset, old, value);
         if (offset < 0x80 || offset >= 0x300) {
             dc_handler.write(&s->dc, offset, value);
@@ -404,30 +561,151 @@ void tegra_dc_pixman_transform_rotate(pixman_image_t *image, int rotate, int *x,
     tegra_dc_pixman_transform_flags(image, flipx, flipy, transpose, x, y, width, height);
 }
 
-static void tegra_dc_compose_window(QemuConsole *console, display_window *win, int32_t rotate)
+static inline uint32_t mul255(uint32_t a, uint32_t b)
 {
-    if (!win->regs_active.win_options.win_enable)
+    uint32_t t = a * b + 128;
+
+    return (t + (t >> 8)) >> 8;
+}
+
+/*
+ * Blend @src (a8r8g8b8, the window after conversion) onto @dst with the
+ * window's blend factors: out = src * src_factor + dst * dst_factor, where
+ * K1 and K2 are constant weights and "SRC" and "DST" in the factor names
+ * mean the source and destination alpha.
+ */
+static void tegra_dc_blend(pixman_image_t *dst, int x, int y, pixman_image_t *src,
+                           win_common_regs *r)
+{
+    win_blend_select_t sel = r->win_blend_layer_control.color_key_select ?
+                             r->win_blend_nomatch_select : r->win_blend_match_select;
+    uint32_t k1 = r->win_blend_layer_control.k1;
+    uint32_t k2 = r->win_blend_layer_control.k2;
+    int sw = pixman_image_get_width(src), sh = pixman_image_get_height(src);
+    int dw = pixman_image_get_width(dst), dh = pixman_image_get_height(dst);
+    int sstride = pixman_image_get_stride(src) / 4;
+    int dstride = pixman_image_get_stride(dst) / 4;
+    uint32_t *sp = pixman_image_get_data(src);
+    uint32_t *dp = pixman_image_get_data(dst);
+
+    for (int j = MAX(0, -y); j < sh && y + j < dh; j++) {
+        uint32_t *srow = sp + j * sstride;
+        uint32_t *drow = dp + (y + j) * dstride + x;
+
+        for (int i = MAX(0, -x); i < sw && x + i < dw; i++) {
+            uint32_t sc = srow[i], dc = drow[i];
+            uint32_t sa = sc >> 24, da = dc >> 24;
+            uint32_t sf, df, saf, daf, out;
+
+            switch (sel.src_color) {
+            case 0: sf = 0; break;
+            case 1: sf = 255; break;
+            case 2: sf = k1; break;
+            case 3: sf = mul255(k1, da); break;
+            case 4: sf = 255 - mul255(k1, da); break;
+            default: sf = mul255(k1, sa); break;
+            }
+            switch (sel.dst_color) {
+            case 0: df = 0; break;
+            case 1: df = 255; break;
+            case 2: df = k1; break;
+            case 3: df = k2; break;
+            case 4: df = mul255(k1, da); break;
+            case 5: df = 255 - mul255(k1, da); break;
+            case 6: df = 255 - mul255(k1, sa); break;
+            default: df = 255 - k1; break;
+            }
+            switch (sel.src_alpha) {
+            case 0: saf = 0; break;
+            case 1: saf = k1; break;
+            default: saf = k2; break;
+            }
+            switch (sel.dst_alpha) {
+            case 0: daf = 0; break;
+            case 1: daf = 255; break;
+            case 2: daf = 255 - mul255(k1, sa); break;
+            default: daf = k2; break;
+            }
+
+            out = MIN(255, mul255(sa, saf) + mul255(da, daf)) << 24;
+            for (int shift = 0; shift < 24; shift += 8) {
+                uint32_t c = mul255((sc >> shift) & 0xff, sf) +
+                             mul255((dc >> shift) & 0xff, df);
+
+                out |= MIN(255, c) << shift;
+            }
+            drow[i] = out;
+        }
+    }
+}
+
+/* For formats with 1-bit alpha, the window's weight for each alpha value. */
+static void tegra_dc_alpha_1bit(pixman_image_t *image, win_common_regs *r)
+{
+    uint32_t w0 = r->win_blend_alpha_1bit.weight0 << 24;
+    uint32_t w1 = r->win_blend_alpha_1bit.weight1 << 24;
+    int w = pixman_image_get_width(image), h = pixman_image_get_height(image);
+    int stride = pixman_image_get_stride(image) / 4;
+    uint32_t *data = pixman_image_get_data(image);
+
+    for (int j = 0; j < h; j++) {
+        for (int i = 0; i < w; i++) {
+            uint32_t *p = &data[j * stride + i];
+
+            *p = (*p & 0xffffff) | (*p >> 24 ? w1 : w0);
+        }
+    }
+}
+
+static void tegra_dc_compose_window(pixman_image_t *canvas, display_window *win,
+                                    int32_t rotate)
+{
+    win_common_regs *r = &win->regs_active;
+
+    if (!r->win_options.win_enable || !win->surface)
         return;
 
-    refresh_window(win);
-    if (!win->surface)
-        return;
-
-    int x = win->regs_active.win_position.h_position;
-    int y = win->regs_active.win_position.v_position;
-    int width = win->regs_active.win_size.h_size;
-    int height = win->regs_active.win_size.v_size;
+    int x = r->win_position.h_position;
+    int y = r->win_position.v_position;
+    int width = r->win_size.h_size;
+    int height = r->win_size.v_size;
 
     if (rotate) {
         tegra_dc_pixman_transform_rotate(win->surface->image, rotate, &x, &y, &width, &height);
     }
 
-    pixman_image_composite(PIXMAN_OP_SRC,
-                           win->surface->image, NULL,
-                           qemu_console_surface(console)->image,
-                           0, 0, 0, 0,
-                           x, y,
-                           width, height);
+    if (r->win_blend_layer_control.blend_bypass) {
+        pixman_image_composite(PIXMAN_OP_SRC, win->surface->image, NULL, canvas,
+                               0, 0, 0, 0, x, y, width, height);
+        return;
+    }
+
+    pixman_image_t *pixels = pixman_image_create_bits(PIXMAN_a8r8g8b8, width, height,
+                                                      NULL, 0);
+
+    pixman_image_composite(PIXMAN_OP_SRC, win->surface->image, NULL, pixels,
+                           0, 0, 0, 0, 0, 0, width, height);
+    switch (r->win_color_depth.color_depth) {
+    case 5: // B5G5R5A
+    case 7: // AB5G5R5
+        tegra_dc_alpha_1bit(pixels, r);
+        break;
+    }
+    tegra_dc_blend(canvas, x, y, pixels, r);
+    pixman_image_unref(pixels);
+}
+
+/* Fetch the window's pixels if needed; whether the picture changed. */
+static bool tegra_dc_update_window(display_window *win)
+{
+    bool enabled = win->regs_active.win_options.win_enable;
+    bool changed = enabled != win->shown;
+
+    win->shown = enabled;
+    if (enabled) {
+        changed |= refresh_window(win);
+    }
+    return changed;
 }
 
 static void tegra_dc_vblank(void *opaque)
@@ -500,6 +778,8 @@ static uint32_t tegra_dc_module_read(struct host1x_module *module,
 static void tegra_dc_compose(void *opaque)
 {
     tegra_dc *s = opaque;
+    display_window *wins[] = { &s->win_a, &s->win_b, &s->win_c, &s->win_d, &s->win_t };
+    bool changed = false;
 
     if (s->dc.cmd_display_command.display_ctrl_mode == 0) {
         return;
@@ -512,29 +792,69 @@ static void tegra_dc_compose(void *opaque)
         height = s->dc.disp_disp_active.h_disp_active;
     }
 
-    qemu_console_resize(s->console, width, height); // This will internally do nothing if resize isn't needed.
-
-    // Fill the image with the background color. pixman color is 16bit.
-    if (tegra_board >= TEGRAX1_BOARD) {
-        pixman_rectangle16_t rect = { .x = 0, .y = 0, .width = width, .height = height };
-        pixman_color_t color = { .red = s->dc.disp_blend_background_color.bkgnd_red<<8,
-                               .green = s->dc.disp_blend_background_color.bkgnd_green<<8,
-                               .blue = s->dc.disp_blend_background_color.bkgnd_blue<<8,
-                               .alpha = s->dc.disp_blend_background_color.bkgnd_alpha<<8 };
-
-        pixman_image_fill_rectangles(PIXMAN_OP_SRC,
-                                     qemu_console_surface(s->console)->image,
-                                     &color,
-                                     1,
-                                     &rect);
+    DisplaySurface *surface = qemu_console_surface(s->console);
+    if (!surface || surface_width(surface) != width || surface_height(surface) != height ||
+        s->dc.disp_blend_background_color.reg32 != s->shown_background) {
+        changed = true;
+    }
+    s->shown_background = s->dc.disp_blend_background_color.reg32;
+    if (s->cmu.gen != s->cmu.shown_gen) {
+        changed = true;
+        s->cmu.shown_gen = s->cmu.gen;
+    }
+    for (int i = 0; i < ARRAY_SIZE(wins); i++) {
+        changed |= tegra_dc_update_window(wins[i]);
+    }
+    /* Nothing to do on a still picture, which is most of the time. */
+    if (!changed) {
+        return;
     }
 
-    tegra_dc_compose_window(s->console, &s->win_a, s->rotate);
-    tegra_dc_compose_window(s->console, &s->win_b, s->rotate);
-    tegra_dc_compose_window(s->console, &s->win_c, s->rotate);
-    tegra_dc_compose_window(s->console, &s->win_d, s->rotate);
-    tegra_dc_compose_window(s->console, &s->win_t, s->rotate);
+    qemu_console_resize(s->console, width, height); // This will internally do nothing if resize isn't needed.
+    if (!s->canvas || pixman_image_get_width(s->canvas) != width ||
+        pixman_image_get_height(s->canvas) != height) {
+        if (s->canvas) {
+            pixman_image_unref(s->canvas);
+        }
+        s->canvas = pixman_image_create_bits(PIXMAN_a8r8g8b8, width, height, NULL, 0);
+    }
 
+    // Fill the image with the background color. pixman color is 16bit.
+    pixman_rectangle16_t rect = { .x = 0, .y = 0, .width = width, .height = height };
+    pixman_color_t color = { 0 };
+    if (tegra_board >= TEGRAX1_BOARD) {
+        color = (pixman_color_t) {
+            .red = s->dc.disp_blend_background_color.bkgnd_red << 8,
+            .green = s->dc.disp_blend_background_color.bkgnd_green << 8,
+            .blue = s->dc.disp_blend_background_color.bkgnd_blue << 8,
+            .alpha = s->dc.disp_blend_background_color.bkgnd_alpha << 8,
+        };
+    }
+    pixman_image_fill_rectangles(PIXMAN_OP_SRC, s->canvas, &color, 1, &rect);
+
+    /* Back to front: by layer depth, lower is nearer the front. */
+    display_window *order[ARRAY_SIZE(wins)];
+    for (int i = 0; i < ARRAY_SIZE(wins); i++) {
+        int j = i;
+
+        while (j > 0 && order[j - 1]->regs_active.win_blend_layer_control.window_layer_depth <
+                        wins[i]->regs_active.win_blend_layer_control.window_layer_depth) {
+            order[j] = order[j - 1];
+            j--;
+        }
+        order[j] = wins[i];
+    }
+    for (int i = 0; i < ARRAY_SIZE(order); i++) {
+        tegra_dc_compose_window(s->canvas, order[i], s->rotate);
+    }
+
+    if (s->dc.disp_disp_color_control.cmu_enable) {
+        tegra_dc_apply_cmu(s, s->canvas);
+    }
+
+    pixman_image_composite(PIXMAN_OP_SRC, s->canvas, NULL,
+                           qemu_console_surface(s->console)->image,
+                           0, 0, 0, 0, 0, 0, width, height);
     dpy_gfx_update(s->console, 0, 0, width, height);
 }
 

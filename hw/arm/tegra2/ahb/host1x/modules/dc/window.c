@@ -480,4 +480,6 @@ void reset_window(display_window *win)
 
     win_common_handler.reset(&win->regs_active);
     win_common_handler.reset(&win->regs_assembly);
+    win->fetched = false;
+    win->shown = false;
 }

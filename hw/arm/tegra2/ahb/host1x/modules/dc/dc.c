@@ -498,6 +498,8 @@ static void tegra_dc_priv_reset(DeviceState *dev)
     tegra_dc *s = TEGRA_DC(dev);
 
     dc_handler.reset(&s->dc);
+    /* The console no longer shows what was composed: compose again. */
+    s->cmu.shown_gen = s->cmu.gen - 1;
     reset_window(&s->win_a);
     reset_window(&s->win_b);
     reset_window(&s->win_c);

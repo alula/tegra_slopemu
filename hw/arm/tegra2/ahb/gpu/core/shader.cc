@@ -64,16 +64,22 @@ bool program_enabled(const EngineRegs &regs, uint32_t index)
 /* The program's words from its header up to and including its end marker. */
 std::vector<uint64_t> read_program(GpuMemory &memory, uint64_t address)
 {
-    constexpr size_t kBlockWords = 0x1000 / sizeof(uint64_t);
+    constexpr uint64_t kPageSize = 0x1000;
     constexpr size_t kMaxWords = 0x100000 / sizeof(uint64_t);
     constexpr uint64_t kSelfBranchA = 0xE2400FFFFF87000FULL;
     constexpr uint64_t kSelfBranchB = 0xE2400FFFFF07000FULL;
 
+    /*
+     * Up to a page boundary at a time: a program may end right before the
+     * end of its mapping, and the next page need not be mapped.
+     */
     std::vector<uint64_t> code;
     while (code.size() < kMaxWords) {
         const size_t old = code.size();
-        code.resize(old + kBlockWords);
-        if (!memory.read(address + old * sizeof(uint64_t), &code[old], 0x1000)) {
+        const uint64_t at = address + old * sizeof(uint64_t);
+        const uint64_t bytes = kPageSize - (at & (kPageSize - 1));
+        code.resize(old + bytes / sizeof(uint64_t));
+        if (!memory.read(at, &code[old], bytes)) {
             return {};
         }
         for (size_t i = std::max(old, kSphWords); i < code.size(); i++) {

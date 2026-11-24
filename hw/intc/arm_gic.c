@@ -1493,8 +1493,12 @@ static void gic_dist_writeb(void *opaque, hwaddr offset,
         }
         irq = (offset - 0xf20);
 
-        if (!s->security_extn || attrs.secure ||
-            GIC_DIST_TEST_GROUP(irq, 1 << cpu)) {
+        /*
+         * Only the source bits written as 1 make the SGI pending: a guest
+         * restoring the distributor writes zeroes here too.
+         */
+        if (value && (!s->security_extn || attrs.secure ||
+                      GIC_DIST_TEST_GROUP(irq, 1 << cpu))) {
             GIC_DIST_SET_PENDING(irq, 1 << cpu);
             s->sgi_pending[irq][cpu] |= value;
         }

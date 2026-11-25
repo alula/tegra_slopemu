@@ -469,7 +469,11 @@ static void tegra_pcie_realize(DeviceState *dev, Error **errp)
         g_autofree char *name = g_strdup_printf("tegra.pcie.bar%d", i);
         memory_region_init_alias(&s->win[i], obj, name, &s->fpci, 0, RP_SIZE);
         memory_region_set_enabled(&s->win[i], false);
-        memory_region_add_subregion(get_system_memory(), 0, &s->win[i]);
+        /*
+         * HOS sets a window's size before its start, which maps it at 0
+         * for a moment: it must not hide the registers it is written with.
+         */
+        memory_region_add_subregion_overlap(get_system_memory(), 0, &s->win[i], -1);
     }
 
     AddressSpace *afi_as = tegra_mc_get_iommu_address_space(TegraIommuDeviceName_Afi, NULL);

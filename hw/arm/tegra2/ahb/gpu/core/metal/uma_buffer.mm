@@ -66,6 +66,15 @@ UmaSlice UmaBufferPool::wrap_or_stage(const void *host_ptr, size_t size)
         }
     }
 
+    return stage_shared(host_ptr, size);
+}
+
+UmaSlice UmaBufferPool::stage_shared(const void *host_ptr, size_t size)
+{
+    UmaSlice slice{};
+    if (!host_ptr || size == 0) {
+        return slice;
+    }
     id<MTLBuffer> buf = acquire_shared(size);
     if (buf) {
         std::memcpy([buf contents], host_ptr, size);

@@ -258,7 +258,7 @@ void EmitEmitVertex(EmitContext& ctx, const IR::Value& stream) {
     if (ctx.stage != Stage::Geometry) {
         return;
     }
-    ctx.Add(
+    ctx.code +=
         "if (gs_params.out_topo == 0u) {\n"
         "  uint _d = atomic_fetch_add_explicit(&gs_indirect->vertex_count, 1u, memory_order_relaxed);\n"
         "  if (_d < gs_params.max_out_verts) { gs_out[_d] = stage_out; }\n"
@@ -277,7 +277,7 @@ void EmitEmitVertex(EmitContext& ctx, const IR::Value& stream) {
         "    }\n"
         "  }\n"
         "  gs_strip0 = gs_strip1; gs_strip1 = stage_out; gs_strip_n++;\n"
-        "}");
+        "}\n";
 }
 void EmitEndPrimitive(EmitContext& ctx, const IR::Value& stream) {
     (void)ctx.var_alloc.Consume(stream);

@@ -42,10 +42,13 @@ public:
     UmaBufferPool &operator=(const UmaBufferPool &) = delete;
 
     /*
-     * Wrap [host_ptr, host_ptr + size) zero-copy if possible.
-     * Falls back to copying into a shared staging buffer if wrapping fails.
+     * Wrap [host_ptr, host_ptr + size) zero-copy if possible (only safe when
+     * @host_ptr stays alive until the GPU finishes reading it).
      */
     UmaSlice wrap_or_stage(const void *host_ptr, size_t size);
+
+    /* Always copy into a pooled MTLResourceStorageModeShared buffer (safe across batched draws). */
+    UmaSlice stage_shared(const void *host_ptr, size_t size);
 
     /* Allocate a shared buffer of at least @size bytes (rounded up to 256B). */
     id<MTLBuffer> acquire_shared(size_t size);

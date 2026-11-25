@@ -412,7 +412,7 @@ void EmitContext::SetupImages(Bindings& bindings) {
 std::string EmitContext::BuildEntrySignature(u32 shared_memory_size) const {
     std::string sig;
     if (stage == Stage::VertexA || stage == Stage::VertexB) {
-        sig += "vertex StageOut main0(\n";
+        sig += emit_gs_capture ? "vertex void main0(\n" : "vertex StageOut main0(\n";
     } else if (stage == Stage::Fragment) {
         sig += "fragment StageOut main0(\n";
     } else if (stage == Stage::Compute || stage == Stage::Geometry) {
@@ -454,7 +454,7 @@ std::string EmitContext::BuildReturnStatement() const {
                 cap += std::format(" _gv.attr[{}] = stage_out.out_attr{};", i, i);
             }
         }
-        cap += " gs_capture[gl_VertexID] = _gv; } return stage_out;";
+        cap += " gs_capture[gl_VertexID] = _gv; } return;";
         return cap;
     }
     if (has_stage_out) {

@@ -332,6 +332,10 @@ public:
                 clear_fs_ = [clear_lib_ newFunctionWithName:@"clear_fs"];
                 gs_pass_vs_ = [clear_lib_ newFunctionWithName:@"gs_passthrough_vs"];
             }
+            const uint32_t zeros[4] = {};
+            zero_vbuf_ = [device_ newBufferWithBytes:zeros
+                                              length:sizeof(zeros)
+                                             options:MTLResourceStorageModeShared];
         }
     }
 
@@ -362,6 +366,7 @@ public:
             [m.fs_lib release];
             [m.gs_lib release];
         }
+        [zero_vbuf_ release];
         [gs_pass_vs_ release];
         [clear_vs_ release];
         [clear_fs_ release];
@@ -403,7 +408,7 @@ public:
                 t.height = h;
             }
             if (raw && !raw->empty()) {
-                UmaSlice raw_slice = pool_.wrap_or_stage(raw->data(), raw->size());
+                UmaSlice raw_slice = pool_.stage_shared(raw->data(), raw->size());
                 const uint32_t bpr = w * rt_format_bytes(format);
                 const uint32_t bpi = bpr * h;
                 id<MTLCommandBuffer> cmd = ensure_cmd();
@@ -574,7 +579,7 @@ public:
                         d.divisor ? MTLVertexStepFunctionPerInstance
                                   : MTLVertexStepFunctionPerVertex;
                     vdesc.layouts[buf_idx].stepRate = d.divisor ? d.divisor : 1;
-                    vertex_slices.push_back(pool_.wrap_or_stage(d.data.data(), d.data.size()));
+                    vertex_slices.push_back(pool_.stage_shared(d.data.data(), d.data.size()));
                     const uint32_t lh[3] = { buf_idx, d.stride, d.divisor };
                     vdesc_hash = hash_bytes(lh, sizeof(lh), vdesc_hash);
                 }
@@ -585,6 +590,26 @@ public:
                 vdesc.attributes[i].bufferIndex = buf_idx;
                 const uint32_t ah[3] = { i, uint32_t(*vf), (buf_idx << 16) | offset };
                 vdesc_hash = hash_bytes(ah, sizeof(ah), vdesc_hash);
+            }
+
+            /* Satisfy any vertex shader attributes not bound by guest streams with constant zeros. */
+            constexpr uint32_t kZeroVbufSlot = 30;
+            bool need_zero_vbuf = false;
+            for (uint32_t i = 0; i < 32; i++) {
+                if (in.pipeline->info[0].loads.Generic(i) &&
+                    vdesc.attributes[i].format == MTLVertexFormatInvalid) {
+                    vdesc.attributes[i].format = MTLVertexFormatFloat4;
+                    vdesc.attributes[i].offset = 0;
+                    vdesc.attributes[i].bufferIndex = kZeroVbufSlot;
+                    const uint32_t ah[3] = { i, uint32_t(MTLVertexFormatFloat4), kZeroVbufSlot << 16 };
+                    vdesc_hash = hash_bytes(ah, sizeof(ah), vdesc_hash);
+                    need_zero_vbuf = true;
+                }
+            }
+            if (need_zero_vbuf) {
+                vdesc.layouts[kZeroVbufSlot].stride = 16;
+                vdesc.layouts[kZeroVbufSlot].stepFunction = MTLVertexStepFunctionConstant;
+                vdesc.layouts[kZeroVbufSlot].stepRate = 0;
             }
 
             const bool has_gs = in.pipeline->present[3] && mod->gs_pso != nil && gs_pass_vs_ != nil;
@@ -618,7 +643,7 @@ public:
             auto stage_ubos = [&](size_t count, std::vector<UmaSlice> &dst) {
                 for (size_t i = 0; i < count && ubo_cursor < in.uniform_buffers.size(); i++, ubo_cursor++) {
                     const auto &u = in.uniform_buffers[ubo_cursor];
-                    UmaSlice sl = pool_.wrap_or_stage(u.data(), u.size());
+                    UmaSlice sl = pool_.stage_shared(u.data(), u.size());
                     dst.push_back(sl);
                     ubo_slices.push_back(sl);
                 }
@@ -671,10 +696,10 @@ public:
                         gs_idx_u32[k] = in.indices[k];
                         max_vid = std::max<uint32_t>(max_vid, in.indices[k] + call.base_vertex + 1);
                     }
-                    idx_slice = pool_.wrap_or_stage(expanded.data(), expanded.size() * 2);
+                    idx_slice = pool_.stage_shared(expanded.data(), expanded.size() * 2);
                     itype = MTLIndexTypeUInt16;
                 } else if (call.index_format == kIndexU16) {
-                    idx_slice = pool_.wrap_or_stage(in.indices.data(), in.indices.size());
+                    idx_slice = pool_.stage_shared(in.indices.data(), in.indices.size());
                     itype = MTLIndexTypeUInt16;
                     if (has_gs) {
                         const size_t n = in.indices.size() / 2;
@@ -687,7 +712,7 @@ public:
                         }
                     }
                 } else {
-                    idx_slice = pool_.wrap_or_stage(in.indices.data(), in.indices.size());
+                    idx_slice = pool_.stage_shared(in.indices.data(), in.indices.size());
                     itype = MTLIndexTypeUInt32;
                     if (has_gs) {
                         const size_t n = in.indices.size() / 4;
@@ -744,6 +769,9 @@ public:
                         [cap setVertexBuffer:vertex_slices[b].buffer offset:vertex_slices[b].offset
                                      atIndex:Shader::Backend::MSL::kVertexBufferBase + b];
                     }
+                }
+                if (need_zero_vbuf) {
+                    [cap setVertexBuffer:zero_vbuf_ offset:0 atIndex:kZeroVbufSlot];
                 }
                 for (size_t i = 0; i < vs_ubo_list.size(); i++) {
                     if (vs_ubo_list[i].buffer) {
@@ -862,6 +890,9 @@ public:
                                       offset:vertex_slices[b].offset
                                      atIndex:Shader::Backend::MSL::kVertexBufferBase + b];
                     }
+                }
+                if (need_zero_vbuf) {
+                    [enc setVertexBuffer:zero_vbuf_ offset:0 atIndex:kZeroVbufSlot];
                 }
                 for (size_t i = 0; i < vs_ubo_list.size(); i++) {
                     if (vs_ubo_list[i].buffer) {
@@ -1234,7 +1265,7 @@ private:
         const uint32_t bpr = t.linear ? w * 4 : t.layout.width * t.layout.bytes_per_pixel;
         const uint32_t bpi = bpr * (t.linear ? h : t.layout.height);
 
-        UmaSlice raw_slice = pool_.wrap_or_stage(t.data.data(), t.data.size());
+        UmaSlice raw_slice = pool_.stage_shared(t.data.data(), t.data.size());
         if (t.linear) {
             id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
             for (uint32_t layer = 0; layer < t.layers; layer++) {
@@ -1372,6 +1403,7 @@ private:
     id<MTLFunction> clear_vs_ = nil;
     id<MTLFunction> clear_fs_ = nil;
     id<MTLFunction> gs_pass_vs_ = nil;
+    id<MTLBuffer> zero_vbuf_ = nil;
     std::unordered_map<uint64_t, Target> targets_;
     std::unordered_map<uint64_t, ShaderModule> shader_modules_;
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> pipelines_;

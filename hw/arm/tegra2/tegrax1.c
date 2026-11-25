@@ -1820,9 +1820,9 @@ static void tegrax1plus_init(MachineState *machine)
 
 /*
  * Leaving LP0 is modelled as a system reset, but the chips outside the SoC
- * (everything on I2C, the eMMC) stay powered through it, and HOS resumes
- * them where it left them: save their state before the reset and load it
- * back after.
+ * (everything on I2C, the eMMC, the Wi-Fi chip) stay powered through it,
+ * and HOS resumes them where it left them: save their state before the
+ * reset and load it back after.
  */
 static bool tegra_lp0_exit;
 
@@ -1846,7 +1846,7 @@ static int tegra_save_external_state(Object *obj, void *opaque)
     int ret;
 
     if (!object_dynamic_cast(obj, TYPE_I2C_SLAVE) && !object_dynamic_cast(obj, TYPE_SD_CARD) &&
-        !object_dynamic_cast(obj, TYPE_EMMC)) {
+        !object_dynamic_cast(obj, TYPE_EMMC) && !object_dynamic_cast(obj, "bcm4356")) {
         return 0;
     }
     vmsd = DEVICE_GET_CLASS(obj)->vmsd;

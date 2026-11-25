@@ -462,11 +462,42 @@ void bcm_wl_reset(BcmWl *wl)
 {
     wl->associated = false;
     wl->join_ssid_len = 0;
-    pstrcpy(wl->country, sizeof(wl->country), "XZ");
+    memcpy(wl->country, "XZ\0", sizeof(wl->country));
     memset(wl->event_mask, 0xff, sizeof(wl->event_mask));
     timer_del(wl->scan_timer);
     timer_del(wl->join_timer);
 }
+
+static int bcm_wl_post_load(void *opaque, int version_id)
+{
+    BcmWl *wl = opaque;
+
+    if (wl->join_ssid_len > sizeof(wl->join_ssid)) {
+        return -EINVAL;
+    }
+    wl->ops->set_mac(wl->opaque, wl->mac);
+    return 0;
+}
+
+const VMStateDescription vmstate_bcm_wl = {
+    .name = "bcm4356/wl",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = bcm_wl_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8_ARRAY(mac, BcmWl, 6),
+        VMSTATE_TIMER_PTR(scan_timer, BcmWl),
+        VMSTATE_TIMER_PTR(join_timer, BcmWl),
+        VMSTATE_BOOL(associated, BcmWl),
+        VMSTATE_BOOL(scan_escan, BcmWl),
+        VMSTATE_UINT16(scan_sync_id, BcmWl),
+        VMSTATE_UINT8_ARRAY(join_ssid, BcmWl, 32),
+        VMSTATE_UINT8(join_ssid_len, BcmWl),
+        VMSTATE_BUFFER(country, BcmWl),
+        VMSTATE_UINT8_ARRAY(event_mask, BcmWl, WLC_EVENT_MASK_LEN),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 void bcm_wl_init(BcmWl *wl, const BcmWlOps *ops, void *opaque, const char *ssid,
                  const uint8_t *mac)

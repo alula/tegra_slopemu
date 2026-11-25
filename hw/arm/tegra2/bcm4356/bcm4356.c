@@ -1120,6 +1120,9 @@ static void bcm4356_realize(PCIDevice *pdev, Error **errp)
         pcie_endpoint_cap_init(pdev, 0xac) < 0) {
         return;
     }
+    /* HOS puts the chip in D3hot before sleeping and reads the state back. */
+    pci_set_word(pdev->config + 0x48 + PCI_PM_PMC, 3);
+    pci_set_word(pdev->wmask + 0x48 + PCI_PM_CTRL, PCI_PM_CTRL_STATE_MASK);
 
     fifo_init(&s->ioctl_bufs, MAX_IOCTL_BUFS);
     fifo_init(&s->event_bufs, MAX_EVENT_BUFS);
@@ -1146,10 +1149,126 @@ static void bcm4356_exit(PCIDevice *pdev)
     msi_uninit(pdev);
 }
 
+static const VMStateDescription vmstate_buf_post = {
+    .name = "bcm4356/buf-post",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(pktid, BufPost),
+        VMSTATE_UINT16(len, BufPost),
+        VMSTATE_UINT64(addr, BufPost),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static int buf_fifo_post_load(void *opaque, int version_id)
+{
+    BufFifo *f = opaque;
+
+    return f->head < f->cap && f->count <= f->cap ? 0 : -EINVAL;
+}
+
+static const VMStateDescription vmstate_buf_fifo = {
+    .name = "bcm4356/buf-fifo",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = buf_fifo_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_EQUAL(cap, BufFifo, NULL),
+        VMSTATE_UINT32(head, BufFifo),
+        VMSTATE_UINT32(count, BufFifo),
+        VMSTATE_STRUCT_VARRAY_POINTER_UINT32(buf, BufFifo, cap, vmstate_buf_post, BufPost),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static const VMStateDescription vmstate_flow_ring = {
+    .name = "bcm4356/flow-ring",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(active, FlowRing),
+        VMSTATE_UINT16(max_items, FlowRing),
+        VMSTATE_UINT16(len_item, FlowRing),
+        VMSTATE_UINT64(base, FlowRing),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static int pending_event_post_load(void *opaque, int version_id)
+{
+    PendingEvent *e = opaque;
+
+    return e->len <= sizeof(e->data) ? 0 : -EINVAL;
+}
+
+static const VMStateDescription vmstate_pending_event = {
+    .name = "bcm4356/event",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = pending_event_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT16(len, PendingEvent),
+        VMSTATE_UINT8_ARRAY(data, PendingEvent, BCM_WL_EVENT_MAX_LEN),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static int bcm4356_post_load(void *opaque, int version_id)
+{
+    Bcm4356State *s = opaque;
+
+    if (s->event_head >= MAX_EVENTS || s->event_count > MAX_EVENTS ||
+        s->ioctl_resp_len > IOCTL_MAX_LEN) {
+        return -EINVAL;
+    }
+    if (s->running) {
+        qemu_bh_schedule(s->bh);
+    }
+    return 0;
+}
+
+/*
+ * Besides migration, this keeps the chip's state through LP0: it stays
+ * powered with its firmware running, and HOS resumes it where it left it.
+ */
 static const VMStateDescription vmstate_bcm4356 = {
     .name = TYPE_BCM4356,
-    /* The ring and buffer bookkeeping is not saved yet. */
-    .unmigratable = 1,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = bcm4356_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_PCI_DEVICE(parent_obj, Bcm4356State),
+        VMSTATE_UINT8_ARRAY(rom, Bcm4356State, ROM_SIZE),
+        VMSTATE_STRUCT(wl, Bcm4356State, 1, vmstate_bcm_wl, BcmWl),
+        VMSTATE_UINT32_ARRAY(cc, Bcm4356State, CORE_SIZE / 4),
+        VMSTATE_UINT32_ARRAY(pcie2, Bcm4356State, CORE_SIZE / 4),
+        VMSTATE_UINT32(cr4_bankidx, Bcm4356State),
+        VMSTATE_BOOL(cr4_halted, Bcm4356State),
+        VMSTATE_UINT32_ARRAY(ioctrl, Bcm4356State, NUM_CORES),
+        VMSTATE_UINT32_ARRAY(resetctrl, Bcm4356State, NUM_CORES),
+        VMSTATE_UINT32(mbint, Bcm4356State),
+        VMSTATE_UINT32(mbmask, Bcm4356State),
+        VMSTATE_BOOL(irq_level, Bcm4356State),
+        VMSTATE_BOOL(running, Bcm4356State),
+        VMSTATE_STRUCT(ioctl_bufs, Bcm4356State, 1, vmstate_buf_fifo, BufFifo),
+        VMSTATE_STRUCT(event_bufs, Bcm4356State, 1, vmstate_buf_fifo, BufFifo),
+        VMSTATE_STRUCT(rx_bufs, Bcm4356State, 1, vmstate_buf_fifo, BufFifo),
+        VMSTATE_STRUCT_ARRAY(flow, Bcm4356State, MAX_SUB_QUEUES, 1, vmstate_flow_ring,
+                             FlowRing),
+        VMSTATE_BOOL(ioctl_pending, Bcm4356State),
+        VMSTATE_UINT8(ioctl_ifidx, Bcm4356State),
+        VMSTATE_UINT16(ioctl_trans_id, Bcm4356State),
+        VMSTATE_UINT32(ioctl_cmd, Bcm4356State),
+        VMSTATE_INT16(ioctl_status, Bcm4356State),
+        VMSTATE_UINT32(ioctl_resp_len, Bcm4356State),
+        VMSTATE_UINT8_ARRAY(ioctl_resp, Bcm4356State, IOCTL_MAX_LEN),
+        VMSTATE_STRUCT_ARRAY(events, Bcm4356State, MAX_EVENTS, 1, vmstate_pending_event,
+                             PendingEvent),
+        VMSTATE_UINT32(event_head, Bcm4356State),
+        VMSTATE_UINT32(event_count, Bcm4356State),
+        VMSTATE_END_OF_LIST()
+    }
 };
 
 static Property bcm4356_properties[] = {

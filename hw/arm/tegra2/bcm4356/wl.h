@@ -10,6 +10,7 @@
 #ifndef BCM4356_WL_H
 #define BCM4356_WL_H
 
+#include "migration/vmstate.h"
 #include "qemu/timer.h"
 
 #define BCM_VENDOR_ID       0x14e4
@@ -45,7 +46,7 @@ typedef struct BcmWl {
     uint16_t scan_sync_id;
     uint8_t join_ssid[32];
     uint8_t join_ssid_len;
-    char country[4];
+    uint8_t country[4];
     uint8_t event_mask[WLC_EVENT_MASK_LEN];
 } BcmWl;
 
@@ -61,6 +62,8 @@ void bcm_wl_reset(BcmWl *wl);
  */
 int bcm_wl_ioctl(BcmWl *wl, uint32_t cmd, const uint8_t *in, uint32_t in_len,
                  uint8_t *out, uint32_t out_max, uint32_t *out_len);
+
+extern const VMStateDescription vmstate_bcm_wl;
 
 static inline bool bcm_wl_associated(BcmWl *wl)
 {

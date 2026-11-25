@@ -50,6 +50,7 @@ bool tegra_dc_metal_compose(TegraDcMetalCompositor *comp,
                             int con_w, int con_h,
                             int rotate,
                             uint32_t bg_rgba,
+                            const uint8_t *cmu_lut_768,
                             const TegraDcMetalWindow *wins,
                             int num_wins);
 

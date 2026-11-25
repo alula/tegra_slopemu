@@ -917,12 +917,41 @@ static void tegra_dc_compose(void *opaque)
     }
 
 #ifdef CONFIG_METAL
-    if (!cmu_enable) {
+    {
         bool metal_ok = true;
+        uint8_t cmu_map[3][256];
+        const uint8_t *cmu_lut = NULL;
+
+        if (cmu_enable) {
+            bool diagonal = true;
+            int32_t k[9];
+            for (int i = 0; i < 9; i++) {
+                k[i] = tegra_dc_cmu_coef(s->cmu.csc[i]);
+                if (i % 4 && k[i]) {
+                    diagonal = false;
+                }
+            }
+            if (diagonal) {
+                bool identity = true;
+                for (int c = 0; c < 3; c++) {
+                    for (int v = 0; v < 256; v++) {
+                        int32_t x = (k[4 * c] * (int32_t)s->cmu.lut1[c][v]) >> 8;
+                        cmu_map[c][v] = s->cmu.lut2[c][tegra_dc_cmu_zone(MIN(MAX(x, 0), 4095))];
+                        identity &= cmu_map[c][v] == v;
+                    }
+                }
+                if (!identity) {
+                    cmu_lut = &cmu_map[0][0];
+                }
+            } else {
+                metal_ok = false;
+            }
+        }
+
         TegraDcMetalWindow mwins[ARRAY_SIZE(wins)] = { 0 };
         int nmwins = 0;
 
-        for (int i = 0; i < ARRAY_SIZE(order); i++) {
+        for (int i = 0; metal_ok && i < ARRAY_SIZE(order); i++) {
             display_window *w = order[i];
             win_common_regs *r = &w->regs_shown;
             if (!r->win_options.win_enable || !w->surface) {
@@ -964,7 +993,7 @@ static void tegra_dc_compose(void *opaque)
             uint32_t bg_rgba = tegra_board >= TEGRAX1_BOARD ? s->shown_background : 0;
             if (s->metal_comp &&
                 tegra_dc_metal_compose(s->metal_comp, width, height, con_width, con_height,
-                                       s->rotate, bg_rgba, mwins, nmwins)) {
+                                       s->rotate, bg_rgba, cmu_lut, mwins, nmwins)) {
                 bql_lock();
                 dpy_gfx_update(s->console, 0, 0, con_width, con_height);
                 return;

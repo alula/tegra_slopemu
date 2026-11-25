@@ -181,6 +181,22 @@ kernel void dc_composite_win(
     out_tex.write(float4(float(out_r), float(out_g), float(out_b), float(out_a)) / 255.0f,
                   uint2(ox, oy));
 }
+
+kernel void dc_cmu(
+    texture2d<float, access::read_write> out_tex [[texture(0)]],
+    constant uchar* lut [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= out_tex.get_width() || gid.y >= out_tex.get_height()) {
+        return;
+    }
+    float4 c = out_tex.read(gid);
+    uint r = uint(clamp(c.r * 255.0f + 0.5f, 0.0f, 255.0f));
+    uint g = uint(clamp(c.g * 255.0f + 0.5f, 0.0f, 255.0f));
+    uint b = uint(clamp(c.b * 255.0f + 0.5f, 0.0f, 255.0f));
+    float4 mapped = float4(float(lut[r]), float(lut[256u + g]), float(lut[512u + b]), c.a * 255.0f) / 255.0f;
+    out_tex.write(mapped, gid);
+}
 )";
 
 struct ConsoleSurfaceEntry {
@@ -200,6 +216,7 @@ struct TegraDcMetalCompositor {
     id<MTLCommandQueue> queue = nil;
     id<MTLComputePipelineState> clear_pso = nil;
     id<MTLComputePipelineState> comp_pso = nil;
+    id<MTLComputePipelineState> cmu_pso = nil;
     CVPixelBufferRef pixel_buffer = nullptr;
     id<MTLTexture> out_tex = nil;
     int out_w = 0;
@@ -274,14 +291,18 @@ TegraDcMetalCompositor *tegra_dc_metal_new(void *console_key)
         }
         id<MTLFunction> f_clear = [lib newFunctionWithName:@"dc_clear"];
         id<MTLFunction> f_comp = [lib newFunctionWithName:@"dc_composite_win"];
+        id<MTLFunction> f_cmu = [lib newFunctionWithName:@"dc_cmu"];
         id<MTLComputePipelineState> p_clear = [dev newComputePipelineStateWithFunction:f_clear error:&err];
         id<MTLComputePipelineState> p_comp = [dev newComputePipelineStateWithFunction:f_comp error:&err];
+        id<MTLComputePipelineState> p_cmu = [dev newComputePipelineStateWithFunction:f_cmu error:&err];
         [f_clear release];
         [f_comp release];
+        [f_cmu release];
         [lib release];
-        if (!p_clear || !p_comp) {
+        if (!p_clear || !p_comp || !p_cmu) {
             [p_clear release];
             [p_comp release];
+            [p_cmu release];
             return nullptr;
         }
         auto *c = new TegraDcMetalCompositor();
@@ -290,6 +311,7 @@ TegraDcMetalCompositor *tegra_dc_metal_new(void *console_key)
         c->queue = [q retain];
         c->clear_pso = p_clear;
         c->comp_pso = p_comp;
+        c->cmu_pso = p_cmu;
         return c;
     }
 }
@@ -310,13 +332,14 @@ void tegra_dc_metal_free(TegraDcMetalCompositor *c)
     }
     [c->clear_pso release];
     [c->comp_pso release];
+    [c->cmu_pso release];
     [c->queue release];
     [c->device release];
     delete c;
 }
 
 bool tegra_dc_metal_compose(TegraDcMetalCompositor *c, int panel_w, int panel_h, int con_w,
-                            int con_h, int rotate, uint32_t bg_rgba,
+                            int con_h, int rotate, uint32_t bg_rgba, const uint8_t *cmu_lut_768,
                             const TegraDcMetalWindow *wins, int num_wins)
 {
     if (!c || con_w <= 0 || con_h <= 0) {
@@ -397,6 +420,14 @@ bool tegra_dc_metal_compose(TegraDcMetalCompositor *c, int panel_w, int panel_h,
            threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
             [enc memoryBarrierWithResources:&c->out_tex count:1];
             offset += (bytes + 255) & ~size_t(255);
+        }
+
+        if (cmu_lut_768) {
+            [enc setComputePipelineState:c->cmu_pso];
+            [enc setTexture:c->out_tex atIndex:0];
+            [enc setBytes:cmu_lut_768 length:768 atIndex:0];
+            [enc dispatchThreads:MTLSizeMake(con_w, con_h, 1)
+           threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
         }
 
         [enc endEncoding];

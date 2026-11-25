@@ -48,6 +48,11 @@ typedef struct display_window {
     QLIST_HEAD(, win_regs) regs_list;
     win_common_regs regs_active;
     win_common_regs regs_assembly;
+    /*
+     * regs_active as of the frame being composed. Composing runs without
+     * the BQL, while vCPUs may write the registers.
+     */
+    win_common_regs regs_shown;
     int caps;
     /* What @pixels were fetched with, to fetch again only after a change. */
     win_common_regs regs_fetched;

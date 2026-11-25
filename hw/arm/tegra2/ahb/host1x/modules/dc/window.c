@@ -220,9 +220,9 @@ static void free_window_surface(display_window *win)
 /* (Re)create the host surface for the window's current size and format. */
 static void update_window_surface(display_window *win)
 {
-    int format = tegra_dc_to_pixman(win->regs_active.win_color_depth.color_depth);
-    int width = win->regs_active.win_size.h_size;
-    int height = win->regs_active.win_size.v_size;
+    int format = tegra_dc_to_pixman(win->regs_shown.win_color_depth.color_depth);
+    int width = win->regs_shown.win_size.h_size;
+    int height = win->regs_shown.win_size.v_size;
 
     if (format == -1 || width == 0 || height == 0) {
         free_window_surface(win);
@@ -253,7 +253,7 @@ typedef struct WindowSource {
 static WindowSource window_source(display_window *win, uint32_t width, uint32_t height,
                                   uint32_t bpp)
 {
-    win_common_regs *r = &win->regs_active;
+    win_common_regs *r = &win->regs_shown;
     WindowSource src = {
         .addr = ((uint64_t)r->winbuf_start_addr_hi.start_addr_hi << 32) |
                 r->winbuf_start_addr.reg32,
@@ -337,7 +337,7 @@ static void fetch_surface(display_window *win, const WindowSource *src, uint8_t 
 
 bool refresh_window(display_window *win)
 {
-    win_common_regs *r = &win->regs_active;
+    win_common_regs *r = &win->regs_shown;
 
     update_window_surface(win);
     if (!win->surface || !win->dma_as) {
@@ -412,18 +412,6 @@ void write_window(display_window *win, uint32_t offset, uint32_t value, int st)
     if (OFFSET_IN_RANGE(offset, win_common_handler)) {
         if (st == ACTIVE) {
             win_common_handler.write(&win->regs_active, offset, value);
-
-            switch (offset) {
-            case WINBUF_START_ADDR_OFFSET:
-//             case WIN_BUF_STRIDE_OFFSET:
-            /* Fallthrough. */
-            case WINBUF_START_ADDR_V_OFFSET:
-            case WINBUF_ADDR_H_OFFSET_OFFSET:
-                update_window_surface(win);
-                break;
-            default:
-                break;
-            }
         }
 
         win_common_handler.write(&win->regs_assembly, offset, value);
@@ -440,8 +428,6 @@ void latch_window_assembly(display_window *win)
 
         memcpy(regs->active, regs->assembly, regs->regs_sz);
     }
-
-    update_window_surface(win);
 }
 
 void init_window(display_window *win, int caps)

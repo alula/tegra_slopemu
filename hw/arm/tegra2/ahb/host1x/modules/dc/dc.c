@@ -703,7 +703,7 @@ static void tegra_dc_alpha_1bit(pixman_image_t *image, win_common_regs *r)
 /* Blend a window onto the canvas, both in the panel's own orientation. */
 static void tegra_dc_compose_window(pixman_image_t *canvas, display_window *win)
 {
-    win_common_regs *r = &win->regs_active;
+    win_common_regs *r = &win->regs_shown;
 
     if (!r->win_options.win_enable || !win->surface)
         return;
@@ -748,7 +748,7 @@ static void tegra_dc_compose_window(pixman_image_t *canvas, display_window *win)
 /* Fetch the window's pixels if needed; whether the picture changed. */
 static bool tegra_dc_update_window(display_window *win)
 {
-    bool enabled = win->regs_active.win_options.win_enable;
+    bool enabled = win->regs_shown.win_options.win_enable;
     bool changed = enabled != win->shown;
 
     win->shown = enabled;
@@ -854,15 +854,28 @@ static void tegra_dc_compose(void *opaque)
         changed = true;
         s->cmu.shown_gen = s->cmu.gen;
     }
+    const bool cmu_enable = s->dc.disp_disp_color_control.cmu_enable;
+    for (int i = 0; i < ARRAY_SIZE(wins); i++) {
+        wins[i]->regs_shown = wins[i]->regs_active;
+    }
+    qemu_console_resize(s->console, con_width, con_height);
+
+    /*
+     * Fetching and composing a frame takes milliseconds, and vCPUs need the
+     * BQL for every timer read. The rest runs on the main loop thread, which
+     * alone touches the windows' surfaces, the canvas and the console, and
+     * reads the registers from the copies above.
+     */
+    bql_unlock();
     for (int i = 0; i < ARRAY_SIZE(wins); i++) {
         changed |= tegra_dc_update_window(wins[i]);
     }
     /* Nothing to do on a still picture, which is most of the time. */
     if (!changed) {
+        bql_lock();
         return;
     }
 
-    qemu_console_resize(s->console, con_width, con_height);
     if (!s->canvas || pixman_image_get_width(s->canvas) != width ||
         pixman_image_get_height(s->canvas) != height) {
         if (s->canvas) {
@@ -876,10 +889,10 @@ static void tegra_dc_compose(void *opaque)
     pixman_color_t color = { 0 };
     if (tegra_board >= TEGRAX1_BOARD) {
         color = (pixman_color_t) {
-            .red = s->dc.disp_blend_background_color.bkgnd_red << 8,
-            .green = s->dc.disp_blend_background_color.bkgnd_green << 8,
-            .blue = s->dc.disp_blend_background_color.bkgnd_blue << 8,
-            .alpha = s->dc.disp_blend_background_color.bkgnd_alpha << 8,
+            .red = extract32(s->shown_background, 0, 8) << 8,
+            .green = extract32(s->shown_background, 8, 8) << 8,
+            .blue = extract32(s->shown_background, 16, 8) << 8,
+            .alpha = extract32(s->shown_background, 24, 8) << 8,
         };
     }
     pixman_image_fill_rectangles(PIXMAN_OP_SRC, s->canvas, &color, 1, &rect);
@@ -889,8 +902,8 @@ static void tegra_dc_compose(void *opaque)
     for (int i = 0; i < ARRAY_SIZE(wins); i++) {
         int j = i;
 
-        while (j > 0 && order[j - 1]->regs_active.win_blend_layer_control.window_layer_depth <
-                        wins[i]->regs_active.win_blend_layer_control.window_layer_depth) {
+        while (j > 0 && order[j - 1]->regs_shown.win_blend_layer_control.window_layer_depth <
+                        wins[i]->regs_shown.win_blend_layer_control.window_layer_depth) {
             order[j] = order[j - 1];
             j--;
         }
@@ -900,7 +913,7 @@ static void tegra_dc_compose(void *opaque)
         tegra_dc_compose_window(s->canvas, order[i]);
     }
 
-    if (s->dc.disp_disp_color_control.cmu_enable) {
+    if (cmu_enable) {
         tegra_dc_apply_cmu(s, s->canvas);
     }
 
@@ -913,6 +926,7 @@ static void tegra_dc_compose(void *opaque)
                            qemu_console_surface(s->console)->image,
                            0, 0, 0, 0, 0, 0, con_width, con_height);
     pixman_image_set_transform(s->canvas, NULL);
+    bql_lock();
     dpy_gfx_update(s->console, 0, 0, con_width, con_height);
 }
 

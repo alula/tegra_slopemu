@@ -61,12 +61,18 @@ static uint64_t tegra_dram_write_seq(hwaddr offset, hwaddr len)
 uint64_t tegra_write_seq(AddressSpace *as, hwaddr addr, hwaddr len)
 {
     uint64_t seq = 0;
+    hwaddr run_start = 0, run_len = 0;
 
     if (!tracker.dram) {
         return qatomic_fetch_inc(&tracker.seq) + 1;
     }
     RCU_READ_LOCK_GUARD();
     QEMU_LOCK_GUARD(&tracker.lock);
+    /*
+     * Clearing the dirty log resets the TLBs of every vCPU whatever the
+     * length, and an IOMMU translates a page at a time: look at physically
+     * contiguous runs as a whole.
+     */
     while (len) {
         hwaddr xlat, plen = len;
         MemoryRegion *mr = address_space_translate(as, addr, &xlat, &plen, false,
@@ -75,9 +81,20 @@ uint64_t tegra_write_seq(AddressSpace *as, hwaddr addr, hwaddr len)
         if (mr != tracker.dram || plen == 0) {
             return ++tracker.seq;
         }
-        seq = MAX(seq, tegra_dram_write_seq(xlat, plen));
+        if (run_len && xlat == run_start + run_len) {
+            run_len += plen;
+        } else {
+            if (run_len) {
+                seq = MAX(seq, tegra_dram_write_seq(run_start, run_len));
+            }
+            run_start = xlat;
+            run_len = plen;
+        }
         addr += plen;
         len -= plen;
+    }
+    if (run_len) {
+        seq = MAX(seq, tegra_dram_write_seq(run_start, run_len));
     }
     return seq;
 }

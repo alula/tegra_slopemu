@@ -90,3 +90,4 @@ bcm4356_rx_full(unsigned buffers, unsigned space) "%u buffers, %u completion slo
 bcm4356_tx(uint32_t len) "%u bytes"
 bcm4356_irq(uint32_t mbint, uint32_t mask, int level, int msi) "mailboxint 0x%x mask 0x%x level %d msi %d"
 bcm4356_doorbell(void) ""
+bcm4356_h2d_mailbox(uint32_t val) "0x%x"

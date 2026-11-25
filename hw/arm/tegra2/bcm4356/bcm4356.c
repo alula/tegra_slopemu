@@ -687,6 +687,7 @@ static void handle_h2d_mailbox(Bcm4356State *s)
     }
     val = tcm_ld32(s, DEV_H2D_MB);
     tcm_st32(s, DEV_H2D_MB, 0);
+    trace_bcm4356_h2d_mailbox(val);
     if (val & H2D_HOST_D3_INFORM) {
         tcm_st32(s, DEV_D2H_MB, D2H_DEV_D3_ACK);
         s->mbint |= MB_INT_FN0_0;

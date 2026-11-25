@@ -309,6 +309,17 @@ static int iovar_get(BcmWl *wl, const char *name, const uint8_t *param, uint32_t
     } else if (!strcmp(name, "nmode") || !strcmp(name, "mimo_bw_cap")) {
         stl_le_p(out, 1);
         *out_len = 4;
+    } else if (!strcmp(name, "tcpka_conn_add")) {
+        /*
+         * The ID of the TCP keep-alive offloaded for sleep; HOS refuses to
+         * enable connection 0 and then gives up keeping the chip alive.
+         */
+        stl_le_p(out, 1);
+        *out_len = 4;
+    } else if (!strcmp(name, "wowl_activate")) {
+        /* Wake on WLAN armed for the host's sleep. */
+        stl_le_p(out, 1);
+        *out_len = 4;
     } else if (!strcmp(name, "rxbufpost_sz") || !strcmp(name, "wlc_ver") ||
                !strncmp(name, "bus:", 4)) {
         return BCME_UNSUPPORTED;

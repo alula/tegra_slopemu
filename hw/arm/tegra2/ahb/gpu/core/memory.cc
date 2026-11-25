@@ -142,4 +142,25 @@ bool GpuMemory::write_seq(uint64_t va, size_t len, uint64_t &seq)
     });
 }
 
+void *GpuMemory::host_ptr(uint64_t va, size_t len, bool is_write)
+{
+    if (!host_.phys_ram_ptr || len == 0) {
+        return nullptr;
+    }
+    uint8_t *base = nullptr;
+    const bool ok = access(va, len, is_write, [&](uint64_t pa, size_t off, size_t chunk) {
+        auto *p = static_cast<uint8_t *>(host_.phys_ram_ptr(host_.opaque, pa, chunk, is_write));
+        if (!p) {
+            return false;
+        }
+        if (off == 0) {
+            base = p;
+        } else if (p != base + off) {
+            return false;
+        }
+        return true;
+    });
+    return ok ? base : nullptr;
+}
+
 } // namespace tegra_gpu

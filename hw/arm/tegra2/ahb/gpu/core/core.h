@@ -34,6 +34,8 @@ public:
     bool init_gl(const std::string &drm_device);
     /* Whether draws can be executed. */
     bool has_renderer() const { return renderer_ != nullptr; }
+    /* Whether the active renderer consumes MSL instead of GLSL. */
+    bool uses_msl() const { return uses_msl_; }
     /* Execute a draw on the renderer's thread; false if nothing was drawn. */
     bool draw(DrawInput &input);
     bool has_texture(uint64_t key, uint64_t seq) const
@@ -83,6 +85,7 @@ private:
     std::unique_ptr<gl::Thread> gl_;
 #endif
     std::unique_ptr<Renderer> renderer_;
+    bool uses_msl_ = false;
 };
 
 } // namespace tegra_gpu

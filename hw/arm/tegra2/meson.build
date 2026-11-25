@@ -153,6 +153,11 @@ tegra2_shader_recompiler_srcs = [
     'shader_recompiler/backend/glsl/emit_glsl_warp.cpp',
     'shader_recompiler/backend/glsl/glsl_emit_context.cpp',
     'shader_recompiler/backend/glsl/var_alloc.cpp',
+    'shader_recompiler/backend/msl/emit_msl.cpp',
+    'shader_recompiler/backend/msl/emit_msl_context.cpp',
+    'shader_recompiler/backend/msl/emit_msl_image.cpp',
+    'shader_recompiler/backend/msl/msl_emit_context.cpp',
+    'shader_recompiler/backend/msl/msl_var_alloc.cpp',
     'shader_recompiler/frontend/ir/attribute.cpp',
     'shader_recompiler/frontend/ir/basic_block.cpp',
     'shader_recompiler/frontend/ir/condition.cpp',
@@ -302,6 +307,7 @@ tegra2_gpu_core_files = files(
   'ahb/gpu/core/threed.cc',
 )
 tegra2_gpu_core_args = []
+tegra2_gpu_core_deps = [threads]
 if opengl.found()
   tegra2_gpu_core_files += files(
     'ahb/gpu/core/gl/context.cc',
@@ -310,13 +316,25 @@ if opengl.found()
     'ahb/gpu/core/gl/thread.cc',
   )
   tegra2_gpu_core_args += ['-DTEGRA_GPU_HAVE_GL']
+  tegra2_gpu_core_deps += [opengl]
+endif
+if metal.found()
+  tegra2_gpu_core_files += files(
+    'ahb/gpu/core/metal/detiler.mm',
+    'ahb/gpu/core/metal/renderer.mm',
+    'ahb/gpu/core/metal/uma_buffer.mm',
+    'ahb/host1x/modules/dc/dc_metal.mm',
+  )
+  tegra2_gpu_core_args += ['-DTEGRA_GPU_HAVE_METAL']
+  tegra2_gpu_core_deps += [metal]
 endif
 tegra2_gpu_core = static_library('tegra2_gpu_core',
   tegra2_gpu_core_files,
   include_directories: include_directories('ahb/gpu/third_party/yuzu/src'),
   link_with: tegra2_shader_recompiler,
   cpp_args: tegra2_gpu_core_args,
-  dependencies: [opengl, threads],
+  objcpp_args: tegra2_gpu_core_args + ['-std=gnu++20'],
+  dependencies: tegra2_gpu_core_deps,
   override_options: ['cpp_std=gnu++20'],
   pic: true)
-arm_ss.add(declare_dependency(link_with: tegra2_gpu_core, dependencies: [opengl, threads]))
+arm_ss.add(declare_dependency(link_with: tegra2_gpu_core, dependencies: tegra2_gpu_core_deps))

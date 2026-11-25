@@ -26,6 +26,11 @@ typedef struct TegraGpuHost {
     bool (*phys_read)(void *opaque, uint64_t addr, void *buf, uint64_t len);
     bool (*phys_write)(void *opaque, uint64_t addr, const void *buf, uint64_t len);
     /*
+     * If [addr, addr + len) lies in a single contiguous host RAM region,
+     * returns the host pointer (for UMA zero-copy); otherwise NULL.
+     */
+    void *(*phys_ram_ptr)(void *opaque, uint64_t addr, uint64_t len, bool is_write);
+    /*
      * A number that grows whenever [addr, addr + len) is written, by
      * anyone: it changed since a previous call if the result is larger.
      */

@@ -155,6 +155,24 @@ static bool tegra_gpu_host_phys_write(void *opaque, uint64_t addr, const void *b
                             MEMTXATTRS_UNSPECIFIED) == MEMTX_OK;
 }
 
+static void *tegra_gpu_host_phys_ram_ptr(void *opaque, uint64_t addr, uint64_t len, bool is_write)
+{
+    tegra_gpu *s = opaque;
+    AddressSpace *as = TEGRA_GPU_DMA_AS(addr);
+    hwaddr xlat, plen = len;
+
+    RCU_READ_LOCK_GUARD();
+    MemoryRegion *mr = address_space_translate(as, addr, &xlat, &plen, is_write,
+                                               MEMTXATTRS_UNSPECIFIED);
+    if (!memory_region_is_ram(mr) || plen < len) {
+        return NULL;
+    }
+    if (is_write) {
+        memory_region_set_dirty(mr, xlat, len);
+    }
+    return (uint8_t *)memory_region_get_ram_ptr(mr) + xlat;
+}
+
 static uint64_t tegra_gpu_host_write_seq(void *opaque, uint64_t addr, uint64_t len)
 {
     tegra_gpu *s = opaque;
@@ -428,6 +446,7 @@ static void tegra_gpu_priv_realize(DeviceState *dev, Error **errp)
         .opaque = s,
         .phys_read = tegra_gpu_host_phys_read,
         .phys_write = tegra_gpu_host_phys_write,
+        .phys_ram_ptr = tegra_gpu_host_phys_ram_ptr,
         .write_seq = tegra_gpu_host_write_seq,
         .syncpt_incr = tegra_gpu_host_syncpt_incr,
         .log = tegra_gpu_host_log,

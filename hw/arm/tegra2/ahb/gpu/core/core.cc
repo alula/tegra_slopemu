@@ -10,6 +10,9 @@
 #ifdef TEGRA_GPU_HAVE_GL
 #include "gl/renderer.h"
 #endif
+#ifdef TEGRA_GPU_HAVE_METAL
+#include "metal/renderer.h"
+#endif
 
 #include <chrono>
 #include <cstdio>
@@ -31,7 +34,7 @@ void Core::submit(const TegraGpuChannelDesc &desc, uint32_t get, uint32_t put)
     channel->submit(desc.gpfifo_base, desc.gpfifo_entries, get, put);
     targets_.flush();
 #ifdef TEGRA_GPU_HAVE_GL
-    if (renderer_ && renderer_->capturing()) {
+    if (gl_ && renderer_ && renderer_->capturing()) {
         gl_->run([this] { renderer_->end_capture(); });
     }
 #endif
@@ -39,6 +42,16 @@ void Core::submit(const TegraGpuChannelDesc &desc, uint32_t get, uint32_t put)
 
 bool Core::init_gl(const std::string &drm_device)
 {
+#ifdef TEGRA_GPU_HAVE_METAL
+    (void)drm_device;
+    std::string metal_error;
+    renderer_ = metal::make_renderer(*this, metal_error);
+    if (renderer_) {
+        uses_msl_ = true;
+        return true;
+    }
+    log("gpu: no Metal renderer: %s", metal_error.c_str());
+#endif
 #ifdef TEGRA_GPU_HAVE_GL
     std::string error;
     gl_ = gl::Thread::create(drm_device, error);
@@ -48,10 +61,13 @@ bool Core::init_gl(const std::string &drm_device)
     }
     log("gpu: renderer %s", gl_->description().c_str());
     gl_->run([this] { renderer_ = gl::make_renderer(*this); });
+    uses_msl_ = false;
     return true;
 #else
     (void)drm_device;
-    log("gpu: no OpenGL renderer: built without OpenGL");
+#ifndef TEGRA_GPU_HAVE_METAL
+    log("gpu: no host renderer: built without OpenGL or Metal");
+#endif
     return false;
 #endif
 }
@@ -63,59 +79,81 @@ Core::~Core()
         gl_->run([this] { renderer_.reset(); });
     }
 #endif
+    renderer_.reset();
 }
 
 bool Core::draw(DrawInput &input)
 {
+    if (!renderer_) {
+        return false;
+    }
 #ifdef TEGRA_GPU_HAVE_GL
-    if (gl_ && renderer_) {
+    if (gl_) {
         bool drawn = false;
         gl_->run([&] { drawn = renderer_->draw(input); });
         return drawn;
     }
 #endif
-    (void)input;
-    return false;
+    return renderer_->draw(input);
 }
 
 /* Without a renderer there are no targets: supports_target() is false. */
 void Core::upload_target(uint64_t id, uint32_t format, const Surface &surface,
                          const std::vector<uint8_t> *raw)
 {
+    if (!renderer_) {
+        return;
+    }
 #ifdef TEGRA_GPU_HAVE_GL
-    gl_->run([&] { renderer_->upload_target(id, format, surface, raw); });
-#else
-    (void)id, (void)format, (void)surface, (void)raw;
+    if (gl_) {
+        gl_->run([&] { renderer_->upload_target(id, format, surface, raw); });
+        return;
+    }
 #endif
+    renderer_->upload_target(id, format, surface, raw);
 }
 
 bool Core::read_target(uint64_t id, const Surface &surface, std::vector<uint8_t> &raw)
 {
-    bool ok = false;
+    if (!renderer_) {
+        return false;
+    }
 #ifdef TEGRA_GPU_HAVE_GL
-    gl_->run([&] { ok = renderer_->read_target(id, surface, raw); });
-#else
-    (void)id, (void)surface, (void)raw;
+    if (gl_) {
+        bool ok = false;
+        gl_->run([&] { ok = renderer_->read_target(id, surface, raw); });
+        return ok;
+    }
 #endif
-    return ok;
+    return renderer_->read_target(id, surface, raw);
 }
 
 void Core::clear_target(uint64_t id, const TargetClear &clear)
 {
+    if (!renderer_) {
+        return;
+    }
 #ifdef TEGRA_GPU_HAVE_GL
-    gl_->run([&] { renderer_->clear_target(id, clear); });
-#else
-    (void)id, (void)clear;
+    if (gl_) {
+        gl_->run([&] { renderer_->clear_target(id, clear); });
+        return;
+    }
 #endif
+    renderer_->clear_target(id, clear);
 }
 
 void Core::drop_target(uint64_t id)
 {
+    if (!renderer_) {
+        return;
+    }
 #ifdef TEGRA_GPU_HAVE_GL
-    gl_->run([&] { renderer_->drop_target(id); });
-#else
-    (void)id;
+    if (gl_) {
+        gl_->run([&] { renderer_->drop_target(id); });
+        return;
+    }
 #endif
+    renderer_->drop_target(id);
 }
 
 uint64_t Core::timestamp() const

@@ -11,6 +11,7 @@
 
 #include "shader.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstring>
 #include <exception>
@@ -392,24 +393,36 @@ const GraphicsPipeline *ShaderCache::get(GpuMemory &memory, const EngineRegs &re
     key = fnv1a(key, extra, sizeof(extra));
 
     Entry &entry = cache_[key];
-    if (entry.code.empty() || entry.code != code || !still_valid(entry, memory, regs, cbufs)) {
+    if (entry.code != code) {
         entry.code = std::move(code);
-        translate(entry, memory, regs, cbufs, topology, key);
+        entry.variants.clear();
     }
-    return entry.pipeline.get();
+    auto &variants = entry.variants;
+    for (auto it = variants.begin(); it != variants.end(); ++it) {
+        if (still_valid(it->deps, memory, regs, cbufs)) {
+            std::rotate(variants.begin(), it, it + 1);
+            return variants.front().pipeline.get();
+        }
+    }
+    if (variants.size() == kMaxVariants) {
+        variants.pop_back();
+    }
+    variants.emplace(variants.begin());
+    translate(entry, variants.front(), memory, regs, cbufs, topology, key);
+    return variants.front().pipeline.get();
 }
 
-bool ShaderCache::still_valid(const Entry &entry, GpuMemory &memory, const EngineRegs &regs,
-                              const ConstBufferBindings &cbufs)
+bool ShaderCache::still_valid(const Dependencies &deps, GpuMemory &memory,
+                              const EngineRegs &regs, const ConstBufferBindings &cbufs)
 {
-    for (const auto &[handle, type] : entry.deps.texture_types) {
+    for (const auto &[handle, type] : deps.texture_types) {
         uint32_t tic[8] = {};
         read_tic(memory, regs, handle, tic);
         if (uint32_t(texture_type(tic)) != type) {
             return false;
         }
     }
-    for (const auto &[k, value] : entry.deps.cbuf_values) {
+    for (const auto &[k, value] : deps.cbuf_values) {
         uint32_t now;
         read_cbuf(memory, cbufs, uint32_t(k >> 40), uint32_t(k >> 32) & 0xff, uint32_t(k), now);
         if (now != value) {
@@ -419,11 +432,12 @@ bool ShaderCache::still_valid(const Entry &entry, GpuMemory &memory, const Engin
     return true;
 }
 
-bool ShaderCache::translate(Entry &entry, GpuMemory &memory, const EngineRegs &regs,
-                            const ConstBufferBindings &cbufs, Topology topology, uint64_t key)
+bool ShaderCache::translate(const Entry &entry, Variant &variant, GpuMemory &memory,
+                            const EngineRegs &regs, const ConstBufferBindings &cbufs,
+                            Topology topology, uint64_t key)
 {
-    entry.deps = {};
-    entry.pipeline.reset();
+    variant.deps = {};
+    variant.pipeline.reset();
 
     if (program_enabled(regs, kProgramVertexA)) {
         core_.log_once("gpu: shader: unimplemented: VertexA programs");
@@ -431,7 +445,6 @@ bool ShaderCache::translate(Entry &entry, GpuMemory &memory, const EngineRegs &r
     }
 
     auto pipeline = std::make_unique<GraphicsPipeline>();
-    pipeline->id = next_id_++;
     try {
         std::array<Shader::IR::Program, kNumPrograms> programs;
         for (uint32_t i = kProgramVertexB; i < kNumPrograms; i++) {
@@ -440,7 +453,7 @@ bool ShaderCache::translate(Entry &entry, GpuMemory &memory, const EngineRegs &r
             }
             const uint32_t start = regs[kPipeline0 + 0x10 * i + 1];
             Environment env(memory, regs, cbufs, i, entry.code[i], start,
-                            entry.deps.texture_types, entry.deps.cbuf_values);
+                            variant.deps.texture_types, variant.deps.cbuf_values);
             Shader::Maxwell::Flow::CFG cfg(env, flow_pool_,
                                            start + uint32_t(sizeof(Shader::ProgramHeader)));
             programs[i] = Shader::Maxwell::TranslateProgram(inst_pool_, block_pool_, env, cfg,
@@ -478,11 +491,16 @@ bool ShaderCache::translate(Entry &entry, GpuMemory &memory, const EngineRegs &r
     if (!pipeline) {
         return false;
     }
+    pipeline->id = 0xcbf29ce484222325ull;
+    for (uint32_t s = 0; s < kNumHostStages; s++) {
+        pipeline->id = fnv1a(pipeline->id, &s, sizeof(s));
+        pipeline->id = fnv1a(pipeline->id, pipeline->glsl[s].data(), pipeline->glsl[s].size());
+    }
     core_.log_once("gpu: shader: translated pipeline %016" PRIx64, key);
     if (!dump_dir_.empty()) {
         dump(key, *pipeline);
     }
-    entry.pipeline = std::move(pipeline);
+    variant.pipeline = std::move(pipeline);
     return true;
 }
 

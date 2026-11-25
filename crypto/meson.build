@@ -40,6 +40,10 @@ else
   crypto_ss.add(files('hash-glib.c', 'hmac-glib.c', 'pbkdf-stub.c'))
 endif
 
+if gnutls.found()
+  crypto_ss.add(gnutls)
+endif
+
 if have_keyring
   crypto_ss.add(files('secret_keyring.c'))
 endif

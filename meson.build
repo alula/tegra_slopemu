@@ -70,6 +70,11 @@ if host_os == 'darwin' and \
   all_languages += ['objc']
   objc = meson.get_compiler('objc')
 endif
+if host_os == 'darwin' and \
+   add_languages('objcpp', required: false, native: false)
+  all_languages += ['objcpp']
+  objcpp = meson.get_compiler('objcpp')
+endif
 
 dtrace = not_found
 stap = not_found
@@ -1683,6 +1688,12 @@ if not get_option('opengl').auto() or have_system or have_vhost_user_gpu
     error('epoxy/egl.h not found')
   endif
 endif
+metal = not_found
+if host_os == 'darwin' and (not get_option('metal').auto() or have_system)
+  metal = dependency('appleframeworks',
+                     modules: ['Metal', 'Foundation', 'QuartzCore', 'CoreVideo', 'IOSurface'],
+                     required: get_option('metal'))
+endif
 gbm = not_found
 if (have_system or have_tools) and (virgl.found() or opengl.found())
   gbm = dependency('gbm', method: 'pkg-config', required: false)
@@ -2378,6 +2389,7 @@ if numa.found()
                                        dependencies: numa))
 endif
 config_host_data.set('CONFIG_OPENGL', opengl.found())
+config_host_data.set('CONFIG_METAL', metal.found())
 config_host_data.set('CONFIG_PLUGIN', get_option('plugins'))
 config_host_data.set('CONFIG_RBD', rbd.found())
 config_host_data.set('CONFIG_RDMA', rdma.found())
@@ -4547,6 +4559,9 @@ summary_info += {'U2F support':       u2f}
 summary_info += {'libusb':            libusb}
 summary_info += {'usb net redir':     usbredir}
 summary_info += {'OpenGL support (epoxy)': opengl}
+if host_os == 'darwin'
+  summary_info += {'Metal support':          metal}
+endif
 summary_info += {'GBM':               gbm}
 summary_info += {'libiscsi support':  libiscsi}
 summary_info += {'libnfs support':    libnfs}

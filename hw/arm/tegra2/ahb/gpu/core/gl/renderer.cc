@@ -747,14 +747,14 @@ private:
                 }
                 b[6] = r[kBlend + 7];
             }
-            if (b[0]) {
-                glBlendEquationSeparatei(i, blend_equation(b[1]), blend_equation(b[4]));
-                glBlendFuncSeparatei(i, blend_factor(b[2]), blend_factor(b[3]),
-                                     blend_factor(b[5]), blend_factor(b[6]));
-            } else {
-                glBlendEquationi(i, blend_equation(b[1]));
-                glBlendFunci(i, blend_factor(b[2]), blend_factor(b[3]));
-            }
+            /*
+             * NVN leaves separate_alpha clear and still relies on the alpha
+             * factors, e.g. for an alpha-only pass with color Zero/One, so
+             * they always apply, as in yuzu and Ryujinx.
+             */
+            glBlendEquationSeparatei(i, blend_equation(b[1]), blend_equation(b[4]));
+            glBlendFuncSeparatei(i, blend_factor(b[2]), blend_factor(b[3]),
+                                 blend_factor(b[5]), blend_factor(b[6]));
         }
     }
 

@@ -208,7 +208,14 @@ private:
         set_default(0xdf, 1);    /* rasterize enable */
         set_default(0x3eb, 1);   /* color target MRT enable */
         set_default(0x56e, 1);   /* framebuffer sRGB */
+        set_default(0x4ba, 1);     /* depth write enable */
         set_default(0x4c3, 0x207); /* depth test func: always */
+        set_default(0x4e4, 0x207); /* stencil front func: always */
+        set_default(0x4e6, 0xff);  /* stencil front func mask */
+        set_default(0x4e7, 0xff);  /* stencil front write mask */
+        set_default(0x569, 0x207); /* stencil back func: always */
+        set_default(0x655, 0xff);  /* stencil back func mask */
+        set_default(0x656, 0xff);  /* stencil back write mask */
         set_default(0x546, kOne);  /* point size */
         set_default(0x647, 0x900); /* front face: clockwise */
         set_default(0x648, 0x405); /* cull face: back */
@@ -394,6 +401,18 @@ private:
                                    (unsigned long long)surface.address);
             }
         }
+        if (reg(kZetaEnable)) {
+            const uint64_t zaddr = reg64(kZeta);
+            const uint32_t zfmt = reg(kZeta + 2);
+            const uint32_t zw = reg(kZetaSize);
+            const uint32_t zh = reg(kZetaSize + 1);
+            if (zaddr && zfmt && zw && zh) {
+                in.depth_target = {
+                    hash_bytes(&zaddr, sizeof(zaddr), memory.pdb()) | 1,
+                    zw, zh, zfmt
+                };
+            }
+        }
 
         if (!gather_indices(in) || !gather_vertex_streams(in)) {
             return;
@@ -477,11 +496,14 @@ private:
                 std::vector<uint8_t> &data = in.uniform_buffers.emplace_back(kUniformBufferSize);
                 const ConstBufferBinding &b = const_buffers_[stage][desc.index + k];
                 /* The rest of the buffer stays zero; the shader never reads it. */
-                const uint32_t size = std::min({ b.size, kUniformBufferSize,
-                                                 info.constant_buffer_used_sizes[desc.index + k] });
-                if (b.address && size && !channel_.memory().read(b.address, data.data(), size)) {
-                    channel_.log_unimp("3d: cannot read constant buffer at 0x%llx",
-                                       (unsigned long long)b.address);
+                const uint32_t used = info.constant_buffer_used_sizes[desc.index + k];
+                const uint32_t size = std::min({ b.size, kUniformBufferSize, used });
+                if (b.address && size) {
+                    const size_t mapped = channel_.memory().read_partial(b.address, data.data(), size);
+                    if (mapped == 0) {
+                        channel_.log_unimp("3d: cannot read constant buffer at 0x%llx",
+                                           (unsigned long long)b.address);
+                    }
                 }
             }
         }
@@ -810,7 +832,28 @@ private:
         if (!reg(kZetaEnable)) {
             return;
         }
+        const uint64_t zaddr = reg64(kZeta);
         const uint32_t format = reg(kZeta + 2);
+        const uint32_t zw = reg(kZetaSize);
+        const uint32_t zh = reg(kZetaSize + 1);
+        if (channel_.core().has_renderer() && zaddr && format && zw && zh) {
+            DepthClear dc{};
+            dc.key = hash_bytes(&zaddr, sizeof(zaddr), channel_.memory().pdb()) | 1;
+            dc.width = zw;
+            dc.height = zh;
+            dc.format = format;
+            dc.clear_depth = depth;
+            dc.clear_stencil = stencil;
+            dc.depth = reg_float(kClearDepth);
+            dc.stencil = uint8_t(reg(kClearStencil));
+            dc.x0 = area.x0;
+            dc.y0 = area.y0;
+            dc.x1 = std::min(area.x1, zw);
+            dc.y1 = std::min(area.y1, zh);
+            if (channel_.core().clear_depth_target(dc)) {
+                return;
+            }
+        }
         auto packed = pack_depth(format, reg_float(kClearDepth), uint8_t(reg(kClearStencil)));
         if (!packed) {
             channel_.log_unimp("3d: clear of zeta format 0x%x", format);

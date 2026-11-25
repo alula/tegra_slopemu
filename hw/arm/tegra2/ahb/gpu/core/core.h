@@ -54,6 +54,7 @@ public:
                        const std::vector<uint8_t> *raw);
     bool read_target(uint64_t id, const Surface &surface, std::vector<uint8_t> &raw);
     void clear_target(uint64_t id, const TargetClear &clear);
+    bool clear_depth_target(const DepthClear &clear);
     void drop_target(uint64_t id);
 
     const TegraGpuHost &host() const { return host_; }

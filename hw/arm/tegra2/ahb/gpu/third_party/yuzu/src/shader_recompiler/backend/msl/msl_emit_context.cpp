@@ -188,7 +188,7 @@ void EmitContext::DefineHelperFunctions() {
         "inline uint usubBorrow(uint a, uint b, thread uint& borrow) {\n"
         "  borrow = a < b ? 1u : 0u; return a - b;\n"
         "}\n"
-        "struct MslDrawState { float y_direction; float4 render_area; };\n"
+        "struct MslDrawState { float y_direction; float clip_y_scale; float z_scale; float z_bias; float4 render_area; };\n"
         "struct GsVertex { float4 gl_Position; float4 attr[16]; };\n"
         "struct GsIndirectArgs { atomic_uint vertex_count; uint instance_count; uint vertex_start; uint base_instance; };\n"
         "struct GsParams { uint prim_count; uint verts_per_prim; uint out_topo; uint max_out_verts; uint indexed; uint base_vertex; };\n";
@@ -447,15 +447,20 @@ std::string EmitContext::BuildReturnStatement() const {
     if (stage == Stage::Geometry) {
         return "return;";
     }
-    if (emit_gs_capture && (stage == Stage::VertexA || stage == Stage::VertexB)) {
-        std::string cap = "{ GsVertex _gv{}; _gv.gl_Position = stage_out.gl_Position;";
-        for (u32 i = 0; i < kMaxGsGenerics; ++i) {
-            if (generic_outputs[i]) {
-                cap += std::format(" _gv.attr[{}] = stage_out.out_attr{};", i, i);
+    if (stage == Stage::VertexA || stage == Stage::VertexB) {
+        if (emit_gs_capture) {
+            std::string cap = "{ GsVertex _gv{}; _gv.gl_Position = stage_out.gl_Position;";
+            for (u32 i = 0; i < kMaxGsGenerics; ++i) {
+                if (generic_outputs[i]) {
+                    cap += std::format(" _gv.attr[{}] = stage_out.out_attr{};", i, i);
+                }
             }
+            cap += " gs_capture[gl_VertexID] = _gv; } return;";
+            return cap;
         }
-        cap += " gs_capture[gl_VertexID] = _gv; } return;";
-        return cap;
+        return "{ stage_out.gl_Position.y *= msl_state.clip_y_scale;"
+               " stage_out.gl_Position.z = stage_out.gl_Position.z * msl_state.z_scale +"
+               " stage_out.gl_Position.w * msl_state.z_bias; } return stage_out;";
     }
     if (has_stage_out) {
         return "return stage_out;";

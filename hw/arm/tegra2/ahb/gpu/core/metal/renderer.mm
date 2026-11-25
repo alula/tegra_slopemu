@@ -40,11 +40,26 @@ enum : uint32_t {
     kVertexAttribFormat0 = 0x458,
     kDepthTestEnable = 0x4b3,
     kBlendPerTargetEnabled = 0x4b9,
+    kDepthWriteEnable = 0x4ba,
+    kDepthTestFunc = 0x4c3,
     kBlendColor = 0x4c7,
     kBlend = 0x4cf,
     kBlendEnable0 = 0x4d8,
+    kStencilEnable = 0x4e0,
+    kStencilFrontOpFail = 0x4e1,
+    kStencilFrontOpZFail = 0x4e2,
+    kStencilFrontOpZPass = 0x4e3,
+    kStencilFrontFunc = 0x4e4,
+    kStencilFrontRef = 0x4e5,
+    kStencilFrontFuncMask = 0x4e6,
+    kStencilFrontWriteMask = 0x4e7,
     kWindowOrigin = 0x4eb,
     kZetaEnable = 0x54e,
+    kStencilTwoSideEnable = 0x565,
+    kStencilBackOpFail = 0x566,
+    kStencilBackOpZFail = 0x567,
+    kStencilBackOpZPass = 0x568,
+    kStencilBackFunc = 0x569,
     kFramebufferSrgb = 0x56e,
     kPrimitiveRestartEnable = 0x591,
     kPrimitiveRestartIndex = 0x592,
@@ -53,6 +68,9 @@ enum : uint32_t {
     kFrontFace = 0x647,
     kCullFace = 0x648,
     kViewportScaleOffsetEnabled = 0x64b,
+    kStencilBackFuncMask = 0x655,
+    kStencilBackWriteMask = 0x656,
+    kStencilBackRef = 0x657,
     kColorMask0 = 0x680,
     kVertexStream0 = 0x700,
     kBlendPerTarget0 = 0x780,
@@ -60,7 +78,9 @@ enum : uint32_t {
 
 struct MslDrawState {
     float y_direction;
-    float pad[3];
+    float clip_y_scale;
+    float z_scale;
+    float z_bias;
     float render_area[4];
 };
 
@@ -180,11 +200,63 @@ std::optional<MTLPrimitiveType> primitive_mode(Topology topology)
     switch (topology) {
     case Topology::Points: return MTLPrimitiveTypePoint;
     case Topology::Lines: return MTLPrimitiveTypeLine;
+    case Topology::LineLoop:
     case Topology::LineStrip: return MTLPrimitiveTypeLineStrip;
-    case Topology::Triangles: return MTLPrimitiveTypeTriangle;
+    case Topology::Triangles:
+    case Topology::TriangleFan:
+    case Topology::Quads:
+    case Topology::Polygon: return MTLPrimitiveTypeTriangle;
     case Topology::TriangleStrip:
     case Topology::QuadStrip: return MTLPrimitiveTypeTriangleStrip;
     default: return std::nullopt;
+    }
+}
+
+struct MtlDepthFormat {
+    MTLPixelFormat pixel_format;
+    bool has_depth;
+    bool has_stencil;
+};
+
+std::optional<MtlDepthFormat> depth_target_format(uint32_t format)
+{
+    switch (format) {
+    case 0x0a: return MtlDepthFormat{ MTLPixelFormatDepth32Float, true, false };
+    case 0x13: return MtlDepthFormat{ MTLPixelFormatDepth16Unorm, true, false };
+    case 0x14:
+    case 0x15:
+    case 0x16:
+    case 0x19: return MtlDepthFormat{ MTLPixelFormatDepth32Float_Stencil8, true, true };
+    case 0x17: return MtlDepthFormat{ MTLPixelFormatStencil8, false, true };
+    default: return std::nullopt;
+    }
+}
+
+MTLCompareFunction compare_func(uint32_t f)
+{
+    switch (f) {
+    case 1: case 0x200: return MTLCompareFunctionNever;
+    case 2: case 0x201: return MTLCompareFunctionLess;
+    case 3: case 0x202: return MTLCompareFunctionEqual;
+    case 4: case 0x203: return MTLCompareFunctionLessEqual;
+    case 5: case 0x204: return MTLCompareFunctionGreater;
+    case 6: case 0x205: return MTLCompareFunctionNotEqual;
+    case 7: case 0x206: return MTLCompareFunctionGreaterEqual;
+    default: return MTLCompareFunctionAlways;
+    }
+}
+
+MTLStencilOperation stencil_op(uint32_t op)
+{
+    switch (op) {
+    case 2: case 0x0000: return MTLStencilOperationZero;
+    case 3: case 0x1e01: return MTLStencilOperationReplace;
+    case 4: case 0x1e02: return MTLStencilOperationIncrementClamp;
+    case 5: case 0x1e03: return MTLStencilOperationDecrementClamp;
+    case 6: case 0x150a: return MTLStencilOperationInvert;
+    case 7: case 0x8507: return MTLStencilOperationIncrementWrap;
+    case 8: case 0x8508: return MTLStencilOperationDecrementWrap;
+    default: return MTLStencilOperationKeep;
     }
 }
 
@@ -270,6 +342,7 @@ vertex ClearOut clear_vs(uint vid [[vertex_id]]) {
 fragment float4 clear_fs(constant float4& color [[buffer(0)]]) {
     return color;
 }
+struct MslDrawState { float y_direction; float clip_y_scale; float z_scale; float z_bias; float4 render_area; };
 struct GsVertex { float4 gl_Position; float4 attr[16]; };
 struct GsPassOut {
     float4 gl_Position [[position]];
@@ -283,10 +356,13 @@ struct GsPassOut {
     float4 out_attr14 [[user(locn14)]]; float4 out_attr15 [[user(locn15)]];
 };
 vertex GsPassOut gs_passthrough_vs(device const GsVertex* verts [[buffer(20)]],
+                                   constant MslDrawState& msl_state [[buffer(11)]],
                                    uint vid [[vertex_id]]) {
     GsVertex v = verts[vid];
     GsPassOut o{};
     o.gl_Position = v.gl_Position;
+    o.gl_Position.y *= msl_state.clip_y_scale;
+    o.gl_Position.z = o.gl_Position.z * msl_state.z_scale + o.gl_Position.w * msl_state.z_bias;
     o.out_attr0 = v.attr[0]; o.out_attr1 = v.attr[1]; o.out_attr2 = v.attr[2]; o.out_attr3 = v.attr[3];
     o.out_attr4 = v.attr[4]; o.out_attr5 = v.attr[5]; o.out_attr6 = v.attr[6]; o.out_attr7 = v.attr[7];
     o.out_attr8 = v.attr[8]; o.out_attr9 = v.attr[9]; o.out_attr10 = v.attr[10]; o.out_attr11 = v.attr[11];
@@ -344,6 +420,12 @@ public:
         flush_cmd(true);
         for (auto &[tid, t] : targets_) {
             [t.texture release];
+        }
+        for (auto &[k, dt] : depth_targets_) {
+            [dt.texture release];
+        }
+        for (auto &[k, ds] : depth_states_) {
+            [ds release];
         }
         for (auto &[k, c] : textures_) {
             [c.view release];
@@ -488,6 +570,36 @@ public:
         }
     }
 
+    bool clear_depth_target(const DepthClear &c) override
+    {
+        @autoreleasepool {
+            DepthTarget *dt = get_depth_target(c.key, c.width, c.height, c.format);
+            if (!dt || !dt->texture) {
+                return false;
+            }
+            id<MTLCommandBuffer> cmd = ensure_cmd();
+            MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+            if (dt->has_depth) {
+                rpd.depthAttachment.texture = dt->texture;
+                rpd.depthAttachment.loadAction =
+                    c.clear_depth ? MTLLoadActionClear : MTLLoadActionLoad;
+                rpd.depthAttachment.storeAction = MTLStoreActionStore;
+                rpd.depthAttachment.clearDepth = c.depth;
+            }
+            if (dt->has_stencil) {
+                rpd.stencilAttachment.texture = dt->texture;
+                rpd.stencilAttachment.loadAction =
+                    c.clear_stencil ? MTLLoadActionClear : MTLLoadActionLoad;
+                rpd.stencilAttachment.storeAction = MTLStoreActionStore;
+                rpd.stencilAttachment.clearStencil = c.stencil;
+            }
+            id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+            [enc endEncoding];
+            maybe_flush_batch();
+            return true;
+        }
+    }
+
     void drop_target(uint64_t target_id) override
     {
         auto it = targets_.find(target_id);
@@ -527,6 +639,7 @@ public:
             }
 
             MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+            MTLRenderPassDescriptor *cap_rpd = [MTLRenderPassDescriptor renderPassDescriptor];
             bool any_target = false;
             MTLPixelFormat rt_formats[kNumRenderTargets] = {};
             uint32_t target_width = 1, target_height = 1;
@@ -539,6 +652,9 @@ public:
                 rpd.colorAttachments[i].texture = it->second.texture;
                 rpd.colorAttachments[i].loadAction = MTLLoadActionLoad;
                 rpd.colorAttachments[i].storeAction = MTLStoreActionStore;
+                cap_rpd.colorAttachments[i].texture = it->second.texture;
+                cap_rpd.colorAttachments[i].loadAction = MTLLoadActionLoad;
+                cap_rpd.colorAttachments[i].storeAction = MTLStoreActionStore;
                 rt_formats[i] = it->second.pixel_format;
                 if (!any_target) {
                     target_width = it->second.width;
@@ -546,7 +662,36 @@ public:
                 }
                 any_target = true;
             }
-            if (!any_target) {
+
+            MTLPixelFormat depth_fmt = MTLPixelFormatInvalid;
+            MTLPixelFormat stencil_fmt = MTLPixelFormatInvalid;
+            bool has_depth = false, has_stencil = false;
+            if (in.depth_target.key) {
+                DepthTarget *dt = get_depth_target(in.depth_target.key, in.depth_target.width,
+                                                   in.depth_target.height, in.depth_target.format);
+                if (dt && dt->texture &&
+                    (!any_target || (dt->width >= target_width && dt->height >= target_height))) {
+                    if (!any_target) {
+                        target_width = dt->width;
+                        target_height = dt->height;
+                    }
+                    if (dt->has_depth) {
+                        rpd.depthAttachment.texture = dt->texture;
+                        rpd.depthAttachment.loadAction = MTLLoadActionLoad;
+                        rpd.depthAttachment.storeAction = MTLStoreActionStore;
+                        depth_fmt = dt->pixel_format;
+                        has_depth = true;
+                    }
+                    if (dt->has_stencil) {
+                        rpd.stencilAttachment.texture = dt->texture;
+                        rpd.stencilAttachment.loadAction = MTLLoadActionLoad;
+                        rpd.stencilAttachment.storeAction = MTLStoreActionStore;
+                        stencil_fmt = dt->pixel_format;
+                        has_stencil = true;
+                    }
+                }
+            }
+            if (!any_target && !has_depth && !has_stencil) {
                 return false;
             }
 
@@ -574,11 +719,17 @@ public:
                     const uint32_t b = next_binding++;
                     binding_of[stream] = int(b);
                     const uint32_t buf_idx = Shader::Backend::MSL::kVertexBufferBase + b;
-                    vdesc.layouts[buf_idx].stride = d.stride ? d.stride : 16;
-                    vdesc.layouts[buf_idx].stepFunction =
-                        d.divisor ? MTLVertexStepFunctionPerInstance
-                                  : MTLVertexStepFunctionPerVertex;
-                    vdesc.layouts[buf_idx].stepRate = d.divisor ? d.divisor : 1;
+                    if (d.stride == 0) {
+                        vdesc.layouts[buf_idx].stride = std::max<uint32_t>(uint32_t(d.data.size()), 16u);
+                        vdesc.layouts[buf_idx].stepFunction = MTLVertexStepFunctionConstant;
+                        vdesc.layouts[buf_idx].stepRate = 0;
+                    } else {
+                        vdesc.layouts[buf_idx].stride = d.stride;
+                        vdesc.layouts[buf_idx].stepFunction =
+                            d.divisor ? MTLVertexStepFunctionPerInstance
+                                      : MTLVertexStepFunctionPerVertex;
+                        vdesc.layouts[buf_idx].stepRate = d.divisor ? d.divisor : 1;
+                    }
                     vertex_slices.push_back(pool_.stage_shared(d.data.data(), d.data.size()));
                     const uint32_t lh[3] = { buf_idx, d.stride, d.divisor };
                     vdesc_hash = hash_bytes(lh, sizeof(lh), vdesc_hash);
@@ -614,10 +765,13 @@ public:
 
             const bool has_gs = in.pipeline->present[3] && mod->gs_pso != nil && gs_pass_vs_ != nil;
             id<MTLRenderPipelineState> pso = has_gs
-                ? get_render_pipeline(*in.pipeline, gs_pass_vs_, mod->fs, nil, 0, rt_formats, in.regs, true)
-                : get_render_pipeline(*in.pipeline, mod->vs, mod->fs, vdesc, vdesc_hash, rt_formats, in.regs, true);
+                ? get_render_pipeline(*in.pipeline, gs_pass_vs_, mod->fs, nil, 0, rt_formats,
+                                      depth_fmt, stencil_fmt, in.regs, true)
+                : get_render_pipeline(*in.pipeline, mod->vs, mod->fs, vdesc, vdesc_hash, rt_formats,
+                                      depth_fmt, stencil_fmt, in.regs, true);
             id<MTLRenderPipelineState> vs_cap_pso = has_gs
-                ? get_render_pipeline(*in.pipeline, mod->vs, nil, vdesc, vdesc_hash, rt_formats, in.regs, false)
+                ? get_render_pipeline(*in.pipeline, mod->vs, nil, vdesc, vdesc_hash, rt_formats,
+                                      MTLPixelFormatInvalid, MTLPixelFormatInvalid, in.regs, false)
                 : nil;
             if (!pso || (has_gs && !vs_cap_pso)) {
                 for (auto &s : vertex_slices) pool_.release_slice(s);
@@ -655,7 +809,12 @@ public:
             MslDrawState dstate{};
             const float scale_y = reg_float(in.regs, kViewportTransform0 + 1);
             const bool lower_left = in.regs[kWindowOrigin] & 1;
-            dstate.y_direction = (scale_y < 0.0f) != lower_left ? -1.0f : 1.0f;
+            const bool flip_y = (scale_y < 0.0f) != lower_left;
+            const bool zero_to_one = in.regs[kDepthMode] == 1;
+            dstate.y_direction = flip_y ? -1.0f : 1.0f;
+            dstate.clip_y_scale = flip_y ? 1.0f : -1.0f;
+            dstate.z_scale = zero_to_one ? 1.0f : 0.5f;
+            dstate.z_bias = zero_to_one ? 0.0f : 0.5f;
             dstate.render_area[0] = float(target_width);
             dstate.render_area[1] = float(target_height);
 
@@ -726,12 +885,14 @@ public:
                 }
             }
 
-            const size_t vs_tex_count = in.pipeline->info[0].texture_descriptors.size() +
-                                        in.pipeline->info[0].texture_buffer_descriptors.size();
-            const size_t gs_tex_count = has_gs
-                ? (in.pipeline->info[3].texture_descriptors.size() +
-                   in.pipeline->info[3].texture_buffer_descriptors.size())
-                : 0;
+            auto count_stage_tex = [](const Shader::Info &si) {
+                size_t n = 0;
+                for (const auto &d : si.texture_buffer_descriptors) n += d.count;
+                for (const auto &d : si.texture_descriptors) n += d.count;
+                return n;
+            };
+            const size_t vs_tex_count = count_stage_tex(in.pipeline->info[0]);
+            const size_t gs_tex_count = has_gs ? count_stage_tex(in.pipeline->info[3]) : 0;
 
             if (has_gs) {
                 /* 3-stage Metal GS emulation: VS capture -> GS compute -> Indirect render. */
@@ -762,7 +923,7 @@ public:
                 }
 
                 /* Pass 1: Vertex capture (rasterizationEnabled = NO). */
-                id<MTLRenderCommandEncoder> cap = [cmd renderCommandEncoderWithDescriptor:rpd];
+                id<MTLRenderCommandEncoder> cap = [cmd renderCommandEncoderWithDescriptor:cap_rpd];
                 [cap setRenderPipelineState:vs_cap_pso];
                 for (size_t b = 0; b < vertex_slices.size(); b++) {
                     if (vertex_slices[b].buffer) {
@@ -847,8 +1008,9 @@ public:
                 /* Pass 3: Render pass with passthrough VS + Fragment shader via indirect draw. */
                 id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
                 [enc setRenderPipelineState:pso];
-                apply_dynamic_state(enc, in.regs, target_width, target_height);
+                apply_dynamic_state(enc, in.regs, target_width, target_height, has_depth, has_stencil);
                 [enc setVertexBuffer:gs_out_buf offset:0 atIndex:20];
+                [enc setVertexBytes:&dstate length:sizeof(dstate) atIndex:Shader::Backend::MSL::kStateBufferIndex];
                 for (size_t i = 0; i < fs_ubo_list.size(); i++) {
                     if (fs_ubo_list[i].buffer) {
                         [enc setFragmentBuffer:fs_ubo_list[i].buffer offset:fs_ubo_list[i].offset
@@ -882,7 +1044,7 @@ public:
             } else {
                 id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
                 [enc setRenderPipelineState:pso];
-                apply_dynamic_state(enc, in.regs, target_width, target_height);
+                apply_dynamic_state(enc, in.regs, target_width, target_height, has_depth, has_stencil);
 
                 for (size_t b = 0; b < vertex_slices.size(); b++) {
                     if (vertex_slices[b].buffer) {
@@ -938,7 +1100,64 @@ public:
                     }
                 }
 
-                if (call.indexed) {
+                const bool expand_fan = (call.topology == Topology::TriangleFan ||
+                                         call.topology == Topology::Polygon);
+                const bool expand_quads = (call.topology == Topology::Quads);
+                const bool expand_loop = (call.topology == Topology::LineLoop);
+                if ((expand_fan || expand_quads || expand_loop) && call.count > 0) {
+                    /* Expand unsupported Metal topologies into triangles/line strips via index buffer. */
+                    std::vector<uint32_t> src_idx(call.count);
+                    if (call.indexed) {
+                        if (call.index_format == kIndexU8) {
+                            for (uint32_t k = 0; k < call.count && k < in.indices.size(); k++)
+                                src_idx[k] = in.indices[k];
+                        } else if (call.index_format == kIndexU16) {
+                            const auto *p = reinterpret_cast<const uint16_t *>(in.indices.data());
+                            for (uint32_t k = 0; k < call.count && k < in.indices.size() / 2; k++)
+                                src_idx[k] = p[k];
+                        } else {
+                            const auto *p = reinterpret_cast<const uint32_t *>(in.indices.data());
+                            for (uint32_t k = 0; k < call.count && k < in.indices.size() / 4; k++)
+                                src_idx[k] = p[k];
+                        }
+                    } else {
+                        for (uint32_t k = 0; k < call.count; k++) src_idx[k] = call.first + k;
+                    }
+                    std::vector<uint32_t> out_idx;
+                    if (expand_fan && call.count >= 3) {
+                        out_idx.reserve((call.count - 2) * 3);
+                        for (uint32_t k = 1; k + 1 < call.count; k++) {
+                            out_idx.push_back(src_idx[0]);
+                            out_idx.push_back(src_idx[k]);
+                            out_idx.push_back(src_idx[k + 1]);
+                        }
+                    } else if (expand_quads && call.count >= 4) {
+                        out_idx.reserve((call.count / 4) * 6);
+                        for (uint32_t k = 0; k + 3 < call.count; k += 4) {
+                            out_idx.push_back(src_idx[k]);
+                            out_idx.push_back(src_idx[k + 1]);
+                            out_idx.push_back(src_idx[k + 2]);
+                            out_idx.push_back(src_idx[k]);
+                            out_idx.push_back(src_idx[k + 2]);
+                            out_idx.push_back(src_idx[k + 3]);
+                        }
+                    } else if (expand_loop && call.count >= 2) {
+                        out_idx = src_idx;
+                        out_idx.push_back(src_idx[0]);
+                    }
+                    if (!out_idx.empty()) {
+                        UmaSlice exp_slice = pool_.stage_shared(out_idx.data(), out_idx.size() * 4);
+                        [enc drawIndexedPrimitives:*prim
+                                        indexCount:out_idx.size()
+                                         indexType:MTLIndexTypeUInt32
+                                       indexBuffer:exp_slice.buffer
+                                 indexBufferOffset:exp_slice.offset
+                                     instanceCount:call.instance_count
+                                        baseVertex:call.indexed ? call.base_vertex : 0
+                                      baseInstance:call.base_instance];
+                        pending_slices_.push_back(exp_slice);
+                    }
+                } else if (call.indexed) {
                     if (idx_slice.buffer) {
                         [enc drawIndexedPrimitives:*prim
                                         indexCount:call.count
@@ -1005,6 +1224,108 @@ private:
         uint32_t height = 0;
     };
 
+    struct DepthTarget {
+        id<MTLTexture> texture = nil;
+        uint32_t format = 0;
+        MTLPixelFormat pixel_format = MTLPixelFormatInvalid;
+        bool has_depth = false;
+        bool has_stencil = false;
+        uint32_t width = 0;
+        uint32_t height = 0;
+    };
+
+    DepthTarget *get_depth_target(uint64_t key, uint32_t width, uint32_t height, uint32_t format)
+    {
+        const auto fmt = depth_target_format(format);
+        if (!fmt || width == 0 || height == 0) {
+            return nullptr;
+        }
+        DepthTarget &dt = depth_targets_[key];
+        if (!dt.texture || dt.format != format || dt.width != width || dt.height != height) {
+            [dt.texture release];
+            MTLTextureDescriptor *desc =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt->pixel_format
+                                                                   width:width
+                                                                  height:height
+                                                               mipmapped:NO];
+            desc.storageMode = MTLStorageModePrivate;
+            desc.usage = MTLTextureUsageRenderTarget;
+            dt.texture = [device_ newTextureWithDescriptor:desc];
+            dt.format = format;
+            dt.pixel_format = fmt->pixel_format;
+            dt.has_depth = fmt->has_depth;
+            dt.has_stencil = fmt->has_stencil;
+            dt.width = width;
+            dt.height = height;
+        }
+        return &dt;
+    }
+
+    id<MTLDepthStencilState> get_depth_stencil_state(const EngineRegs &r, bool has_depth,
+                                                     bool has_stencil)
+    {
+        const bool d_test = has_depth && (r[kDepthTestEnable] != 0);
+        const bool d_write = has_depth && (r[kDepthWriteEnable] != 0);
+        const uint32_t d_func = d_test ? r[kDepthTestFunc] : 0x207;
+        const bool s_en = has_stencil && (r[kStencilEnable] != 0);
+        const bool s_two = s_en && (r[kStencilTwoSideEnable] != 0);
+
+        uint32_t key_words[15] = {
+            uint32_t(d_test) | (uint32_t(d_write) << 1) | (uint32_t(s_en) << 2) | (uint32_t(s_two) << 3),
+            d_func,
+            s_en ? r[kStencilFrontOpFail] : 0u,
+            s_en ? r[kStencilFrontOpZFail] : 0u,
+            s_en ? r[kStencilFrontOpZPass] : 0u,
+            s_en ? r[kStencilFrontFunc] : 0u,
+            s_en ? (r[kStencilFrontFuncMask] & 0xffu) : 0u,
+            s_en ? (r[kStencilFrontWriteMask] & 0xffu) : 0u,
+            s_two ? r[kStencilBackOpFail] : 0u,
+            s_two ? r[kStencilBackOpZFail] : 0u,
+            s_two ? r[kStencilBackOpZPass] : 0u,
+            s_two ? r[kStencilBackFunc] : 0u,
+            s_two ? (r[kStencilBackFuncMask] & 0xffu) : 0u,
+            s_two ? (r[kStencilBackWriteMask] & 0xffu) : 0u,
+            0u,
+        };
+        const uint64_t key = hash_bytes(key_words, sizeof(key_words));
+        auto it = depth_states_.find(key);
+        if (it != depth_states_.end()) {
+            return it->second;
+        }
+
+        MTLDepthStencilDescriptor *desc = [[MTLDepthStencilDescriptor alloc] init];
+        desc.depthCompareFunction = d_test ? compare_func(d_func) : MTLCompareFunctionAlways;
+        desc.depthWriteEnabled = d_write ? YES : NO;
+        if (s_en) {
+            MTLStencilDescriptor *front = [[MTLStencilDescriptor alloc] init];
+            front.stencilFailureOperation = stencil_op(r[kStencilFrontOpFail]);
+            front.depthFailureOperation = stencil_op(r[kStencilFrontOpZFail]);
+            front.depthStencilPassOperation = stencil_op(r[kStencilFrontOpZPass]);
+            front.stencilCompareFunction = compare_func(r[kStencilFrontFunc]);
+            front.readMask = r[kStencilFrontFuncMask] & 0xffu;
+            front.writeMask = r[kStencilFrontWriteMask] & 0xffu;
+            desc.frontFaceStencil = front;
+            if (s_two) {
+                MTLStencilDescriptor *back = [[MTLStencilDescriptor alloc] init];
+                back.stencilFailureOperation = stencil_op(r[kStencilBackOpFail]);
+                back.depthFailureOperation = stencil_op(r[kStencilBackOpZFail]);
+                back.depthStencilPassOperation = stencil_op(r[kStencilBackOpZPass]);
+                back.stencilCompareFunction = compare_func(r[kStencilBackFunc]);
+                back.readMask = r[kStencilBackFuncMask] & 0xffu;
+                back.writeMask = r[kStencilBackWriteMask] & 0xffu;
+                desc.backFaceStencil = back;
+                [back release];
+            } else {
+                desc.backFaceStencil = front;
+            }
+            [front release];
+        }
+        id<MTLDepthStencilState> state = [device_ newDepthStencilStateWithDescriptor:desc];
+        [desc release];
+        depth_states_[key] = state;
+        return state;
+    }
+
     const ShaderModule *get_shader_module(const GraphicsPipeline &pipeline)
     {
         auto it = shader_modules_.find(pipeline.id);
@@ -1057,6 +1378,8 @@ private:
                                                    MTLVertexDescriptor *vdesc,
                                                    uint64_t vdesc_hash,
                                                    const MTLPixelFormat rt_formats[kNumRenderTargets],
+                                                   MTLPixelFormat depth_fmt,
+                                                   MTLPixelFormat stencil_fmt,
                                                    const EngineRegs &r,
                                                    bool rasterize_override = true)
     {
@@ -1067,6 +1390,8 @@ private:
         key = hash_bytes(&fn_tag, sizeof(fn_tag), key);
         key = hash_bytes(&vdesc_hash, sizeof(vdesc_hash), key);
         key = hash_bytes(rt_formats, sizeof(MTLPixelFormat) * kNumRenderTargets, key);
+        const MTLPixelFormat ds_fmts[2] = { depth_fmt, stencil_fmt };
+        key = hash_bytes(ds_fmts, sizeof(ds_fmts), key);
         const uint32_t blend_meta[2] = { r[kColorMaskCommon], r[kBlendPerTargetEnabled] };
         key = hash_bytes(blend_meta, sizeof(blend_meta), key);
         for (uint32_t i = 0; i < kNumRenderTargets; i++) {
@@ -1096,6 +1421,8 @@ private:
         desc.fragmentFunction = rasterize_override ? fs_fn : nil;
         desc.vertexDescriptor = vdesc;
         desc.rasterizationEnabled = rasterize_override && (r[kRasterizeEnable] != 0);
+        desc.depthAttachmentPixelFormat = depth_fmt;
+        desc.stencilAttachmentPixelFormat = stencil_fmt;
 
         const bool per_target = r[kBlendPerTargetEnabled] != 0;
         for (uint32_t i = 0; i < kNumRenderTargets; i++) {
@@ -1168,13 +1495,23 @@ private:
     }
 
     void apply_dynamic_state(id<MTLRenderCommandEncoder> enc, const EngineRegs &r,
-                             uint32_t target_width, uint32_t target_height)
+                             uint32_t target_width, uint32_t target_height,
+                             bool has_depth, bool has_stencil)
     {
+        if (has_depth || has_stencil) {
+            [enc setDepthStencilState:get_depth_stencil_state(r, has_depth, has_stencil)];
+            if (has_stencil && r[kStencilEnable]) {
+                const uint32_t fref = r[kStencilFrontRef] & 0xffu;
+                const uint32_t bref = r[kStencilTwoSideEnable] ? (r[kStencilBackRef] & 0xffu) : fref;
+                [enc setStencilFrontReferenceValue:fref backReferenceValue:bref];
+            }
+        }
         const uint32_t vt = kViewportTransform0;
         const float scale_y = reg_float(r, vt + 1);
         const bool lower_left = r[kWindowOrigin] & 1;
 
-        bool flip_faces = true;
+        /* Metal window Y points down, opposite OpenGL's glFrontFace sign convention. */
+        bool flip_faces = false;
         if (r[kWindowOrigin] & (1u << 4)) flip_faces = !flip_faces;
         if (scale_y < 0.0f) flip_faces = !flip_faces;
         const bool cw = (r[kFrontFace] == 0x0900) != flip_faces;
@@ -1405,6 +1742,8 @@ private:
     id<MTLFunction> gs_pass_vs_ = nil;
     id<MTLBuffer> zero_vbuf_ = nil;
     std::unordered_map<uint64_t, Target> targets_;
+    std::unordered_map<uint64_t, DepthTarget> depth_targets_;
+    std::unordered_map<uint64_t, id<MTLDepthStencilState>> depth_states_;
     std::unordered_map<uint64_t, ShaderModule> shader_modules_;
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> pipelines_;
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> clear_pipelines_;

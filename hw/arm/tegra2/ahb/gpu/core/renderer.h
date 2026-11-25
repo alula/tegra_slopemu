@@ -29,6 +29,26 @@ struct RenderTargetData {
     uint32_t height = 0;
 };
 
+/* A depth/stencil target, keyed by (address, pdb). */
+struct DepthTargetData {
+    uint64_t key = 0; /* 0: disabled */
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t format = 0;
+};
+
+struct DepthClear {
+    uint64_t key = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t format = 0;
+    bool clear_depth = false;
+    bool clear_stencil = false;
+    float depth = 1.0f;
+    uint8_t stencil = 0;
+    uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+
 struct VertexStreamData {
     bool enabled = false;
     uint32_t stride = 0;
@@ -80,6 +100,7 @@ struct DrawInput {
     /* In binding order. */
     std::vector<StorageBufferData> storage_buffers;
     std::array<RenderTargetData, kNumRenderTargets> targets;
+    DepthTargetData depth_target;
 };
 
 /* Clear values for a render target, as the 3D engine holds them. */
@@ -110,6 +131,7 @@ public:
      */
     virtual bool read_target(uint64_t id, const Surface &surface, std::vector<uint8_t> &raw) = 0;
     virtual void clear_target(uint64_t id, const TargetClear &clear) = 0;
+    virtual bool clear_depth_target(const DepthClear &clear) { return false; }
     virtual void drop_target(uint64_t id) = 0;
 
     /* Whether texture @key is cached as of @seq, so its data need not be read. */

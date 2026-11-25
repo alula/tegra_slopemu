@@ -151,6 +151,21 @@ void Core::clear_target(uint64_t id, const TargetClear &clear)
     renderer_->clear_target(id, clear);
 }
 
+bool Core::clear_depth_target(const DepthClear &clear)
+{
+    if (!renderer_) {
+        return false;
+    }
+#ifdef TEGRA_GPU_HAVE_GL
+    if (gl_) {
+        bool ok = false;
+        gl_->run([&] { ok = renderer_->clear_depth_target(clear); });
+        return ok;
+    }
+#endif
+    return renderer_->clear_depth_target(clear);
+}
+
 void Core::drop_target(uint64_t id)
 {
     if (!renderer_) {

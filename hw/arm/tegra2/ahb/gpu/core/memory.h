@@ -36,6 +36,8 @@ public:
     void set_observer(MemoryObserver *observer) { observer_ = observer; }
 
     bool read(uint64_t va, void *buf, size_t len);
+    /* Like read(), but zero-fills unmapped pages and returns bytes read from mapped pages. */
+    size_t read_partial(uint64_t va, void *buf, size_t len);
     bool write(uint64_t va, const void *buf, size_t len);
 
     /*

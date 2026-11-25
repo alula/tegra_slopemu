@@ -119,6 +119,29 @@ bool GpuMemory::read(uint64_t va, void *buf, size_t len)
     });
 }
 
+size_t GpuMemory::read_partial(uint64_t va, void *buf, size_t len)
+{
+    if (observer_) {
+        observer_->on_access(*this, va, len, false);
+    }
+    auto *out = static_cast<uint8_t *>(buf);
+    size_t done = 0;
+    size_t mapped = 0;
+    while (done < len) {
+        /* Step at 4 KiB granularity because SMMU maps 4 KiB pages inside 64/128 KiB GMMU big pages. */
+        const uint64_t small_left =
+            (1ULL << kSmallPageShift) - ((va + done) & ((1ULL << kSmallPageShift) - 1));
+        uint64_t page_left = 0;
+        auto pa = translate(va + done, false, page_left);
+        const size_t chunk = std::min<uint64_t>(len - done, pa ? std::min(page_left, small_left) : small_left);
+        if (pa && host_.phys_read(host_.opaque, *pa, out + done, chunk)) {
+            mapped += chunk;
+        }
+        done += chunk;
+    }
+    return mapped;
+}
+
 bool GpuMemory::write(uint64_t va, const void *buf, size_t len)
 {
     if (observer_) {

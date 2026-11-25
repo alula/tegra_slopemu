@@ -587,6 +587,8 @@ private:
         const bool via_header = reg(kSamplerBinding) & 1;
         const uint32_t tic_index = via_header ? raw : raw & 0xfffff;
         const uint32_t tsc_index = via_header ? raw : raw >> 20;
+        const bool array = desc.type == Shader::TextureType::ColorArray2D;
+        t.array = array;
         if (tic_index > reg(kTexHeaderLimit) || tsc_index > reg(kTexSamplerLimit) ||
             !channel_.memory().read(reg64(kTexHeaderAddress) + tic_index * 32ull, t.tic.raw,
                                     32) ||
@@ -594,7 +596,6 @@ private:
             channel_.log_unimp("3d: cannot read texture descriptor 0x%x", raw);
             return;
         }
-        const bool array = desc.type == Shader::TextureType::ColorArray2D;
         if ((desc.type != Shader::TextureType::Color2D &&
              desc.type != Shader::TextureType::Color2DRect && !array) || desc.is_depth) {
             channel_.log_unimp("3d: texture type %u%s", uint32_t(desc.type),

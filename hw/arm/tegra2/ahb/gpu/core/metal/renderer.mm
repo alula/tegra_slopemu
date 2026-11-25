@@ -412,6 +412,31 @@ public:
             zero_vbuf_ = [device_ newBufferWithBytes:zeros
                                               length:sizeof(zeros)
                                              options:MTLResourceStorageModeShared];
+            const uint8_t dummy_px[4] = { 0, 0, 0, 255 };
+            MTLTextureDescriptor *td2d =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:1
+                                                                  height:1
+                                                               mipmapped:NO];
+            td2d.storageMode = MTLStorageModeShared;
+            td2d.usage = MTLTextureUsageShaderRead;
+            dummy_tex_2d_ = [device_ newTextureWithDescriptor:td2d];
+            [dummy_tex_2d_ replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+                             mipmapLevel:0
+                               withBytes:dummy_px
+                             bytesPerRow:4];
+            td2d.textureType = MTLTextureType2DArray;
+            td2d.arrayLength = 1;
+            dummy_tex_2d_array_ = [device_ newTextureWithDescriptor:td2d];
+            [dummy_tex_2d_array_ replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+                                   mipmapLevel:0
+                                         slice:0
+                                     withBytes:dummy_px
+                                   bytesPerRow:4
+                                 bytesPerImage:4];
+            MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+            dummy_sampler_ = [device_ newSamplerStateWithDescriptor:sd];
+            [sd release];
         }
     }
 
@@ -448,6 +473,9 @@ public:
             [m.fs_lib release];
             [m.gs_lib release];
         }
+        [dummy_sampler_ release];
+        [dummy_tex_2d_array_ release];
+        [dummy_tex_2d_ release];
         [zero_vbuf_ release];
         [gs_pass_vs_ release];
         [clear_vs_ release];
@@ -720,7 +748,8 @@ public:
                     binding_of[stream] = int(b);
                     const uint32_t buf_idx = Shader::Backend::MSL::kVertexBufferBase + b;
                     if (d.stride == 0) {
-                        vdesc.layouts[buf_idx].stride = std::max<uint32_t>(uint32_t(d.data.size()), 16u);
+                        vdesc.layouts[buf_idx].stride =
+                            std::min<uint32_t>(std::max<uint32_t>(uint32_t(d.data.size()), 16u), 2048u);
                         vdesc.layouts[buf_idx].stepFunction = MTLVertexStepFunctionConstant;
                         vdesc.layouts[buf_idx].stepRate = 0;
                     } else {
@@ -946,12 +975,18 @@ public:
                 }
                 [cap setVertexBuffer:gs_in_buf offset:0 atIndex:Shader::Backend::MSL::kGsCaptureBufferIndex];
                 for (const TextureData &t : in.textures) {
-                    if (t.unit < vs_tex_count && t.key) {
-                        auto it = textures_.find(t.key);
-                        if (it != textures_.end()) {
-                            [cap setVertexTexture:(it->second.view ? it->second.view : it->second.texture) atIndex:t.unit];
-                            [cap setVertexSamplerState:get_sampler(t.tsc) atIndex:t.unit & 15u];
+                    if (t.unit < vs_tex_count) {
+                        id<MTLTexture> tex = t.array ? dummy_tex_2d_array_ : dummy_tex_2d_;
+                        id<MTLSamplerState> samp = dummy_sampler_;
+                        if (t.key) {
+                            auto it = textures_.find(t.key);
+                            if (it != textures_.end()) {
+                                tex = it->second.view ? it->second.view : it->second.texture;
+                                samp = get_sampler(t.tsc);
+                            }
                         }
+                        [cap setVertexTexture:tex atIndex:t.unit];
+                        [cap setVertexSamplerState:samp atIndex:t.unit & 15u];
                     }
                 }
                 if (call.indexed && idx_slice.buffer) {
@@ -992,13 +1027,19 @@ public:
                 [comp setBytes:&gsp length:sizeof(gsp) atIndex:23];
                 [comp setBuffer:gs_idx_buf offset:0 atIndex:24];
                 for (const TextureData &t : in.textures) {
-                    if (t.unit >= vs_tex_count && t.unit < vs_tex_count + gs_tex_count && t.key) {
-                        auto it = textures_.find(t.key);
-                        if (it != textures_.end()) {
-                            const uint32_t gu = t.unit - uint32_t(vs_tex_count);
-                            [comp setTexture:(it->second.view ? it->second.view : it->second.texture) atIndex:gu];
-                            [comp setSamplerState:get_sampler(t.tsc) atIndex:gu & 15u];
+                    if (t.unit >= vs_tex_count && t.unit < vs_tex_count + gs_tex_count) {
+                        id<MTLTexture> tex = t.array ? dummy_tex_2d_array_ : dummy_tex_2d_;
+                        id<MTLSamplerState> samp = dummy_sampler_;
+                        if (t.key) {
+                            auto it = textures_.find(t.key);
+                            if (it != textures_.end()) {
+                                tex = it->second.view ? it->second.view : it->second.texture;
+                                samp = get_sampler(t.tsc);
+                            }
                         }
+                        const uint32_t gu = t.unit - uint32_t(vs_tex_count);
+                        [comp setTexture:tex atIndex:gu];
+                        [comp setSamplerState:samp atIndex:gu & 15u];
                     }
                 }
                 const NSUInteger tg = std::min<NSUInteger>(mod->gs_pso.maxTotalThreadsPerThreadgroup, 64);
@@ -1022,13 +1063,19 @@ public:
                     [enc setFragmentBuffer:fs_ssbo_list[i] offset:0 atIndex:Shader::Backend::MSL::kStorageBufferBase + i];
                 }
                 for (const TextureData &t : in.textures) {
-                    if (t.unit >= vs_tex_count + gs_tex_count && t.key) {
-                        auto it = textures_.find(t.key);
-                        if (it != textures_.end()) {
-                            const uint32_t fu = t.unit - uint32_t(vs_tex_count + gs_tex_count);
-                            [enc setFragmentTexture:(it->second.view ? it->second.view : it->second.texture) atIndex:fu];
-                            [enc setFragmentSamplerState:get_sampler(t.tsc) atIndex:fu & 15u];
+                    if (t.unit >= vs_tex_count + gs_tex_count) {
+                        id<MTLTexture> tex = t.array ? dummy_tex_2d_array_ : dummy_tex_2d_;
+                        id<MTLSamplerState> samp = dummy_sampler_;
+                        if (t.key) {
+                            auto it = textures_.find(t.key);
+                            if (it != textures_.end()) {
+                                tex = it->second.view ? it->second.view : it->second.texture;
+                                samp = get_sampler(t.tsc);
+                            }
                         }
+                        const uint32_t fu = t.unit - uint32_t(vs_tex_count + gs_tex_count);
+                        [enc setFragmentTexture:tex atIndex:fu];
+                        [enc setFragmentSamplerState:samp atIndex:fu & 15u];
                     }
                 }
                 const MTLPrimitiveType out_prim =
@@ -1081,8 +1128,8 @@ public:
                 }
 
                 for (const TextureData &t : in.textures) {
-                    id<MTLTexture> tex = nil;
-                    id<MTLSamplerState> samp = nil;
+                    id<MTLTexture> tex = t.array ? dummy_tex_2d_array_ : dummy_tex_2d_;
+                    id<MTLSamplerState> samp = dummy_sampler_;
                     if (t.key) {
                         auto it = textures_.find(t.key);
                         if (it != textures_.end()) {
@@ -1265,7 +1312,7 @@ private:
                                                      bool has_stencil)
     {
         const bool d_test = has_depth && (r[kDepthTestEnable] != 0);
-        const bool d_write = has_depth && (r[kDepthWriteEnable] != 0);
+        const bool d_write = d_test && (r[kDepthWriteEnable] != 0);
         const uint32_t d_func = d_test ? r[kDepthTestFunc] : 0x207;
         const bool s_en = has_stencil && (r[kStencilEnable] != 0);
         const bool s_two = s_en && (r[kStencilTwoSideEnable] != 0);
@@ -1741,6 +1788,9 @@ private:
     id<MTLFunction> clear_fs_ = nil;
     id<MTLFunction> gs_pass_vs_ = nil;
     id<MTLBuffer> zero_vbuf_ = nil;
+    id<MTLTexture> dummy_tex_2d_ = nil;
+    id<MTLTexture> dummy_tex_2d_array_ = nil;
+    id<MTLSamplerState> dummy_sampler_ = nil;
     std::unordered_map<uint64_t, Target> targets_;
     std::unordered_map<uint64_t, DepthTarget> depth_targets_;
     std::unordered_map<uint64_t, id<MTLDepthStencilState>> depth_states_;

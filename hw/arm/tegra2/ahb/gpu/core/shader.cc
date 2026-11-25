@@ -21,6 +21,7 @@
 #include "core.h"
 #include "memory.h"
 #include "shader_recompiler/backend/glsl/emit_glsl.h"
+#include "shader_recompiler/backend/msl/emit_msl.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/host_translate_info.h"
@@ -313,16 +314,23 @@ const Shader::Profile &profile()
     return p;
 }
 
-const Shader::HostTranslateInfo &host_info()
+const Shader::HostTranslateInfo &host_info(bool msl)
 {
-    static const Shader::HostTranslateInfo h = [] {
+    static const Shader::HostTranslateInfo h_gl = [] {
         Shader::HostTranslateInfo h{};
         h.support_float64 = true;
         h.support_int64 = true;
         h.min_ssbo_alignment = 256;
         return h;
     }();
-    return h;
+    static const Shader::HostTranslateInfo h_msl = [] {
+        Shader::HostTranslateInfo h{};
+        h.support_float64 = false;
+        h.support_int64 = true;
+        h.min_ssbo_alignment = 256;
+        return h;
+    }();
+    return msl ? h_msl : h_gl;
 }
 
 /* The recompiler logs through a plain function pointer. */
@@ -457,7 +465,7 @@ bool ShaderCache::translate(const Entry &entry, Variant &variant, GpuMemory &mem
             Shader::Maxwell::Flow::CFG cfg(env, flow_pool_,
                                            start + uint32_t(sizeof(Shader::ProgramHeader)));
             programs[i] = Shader::Maxwell::TranslateProgram(inst_pool_, block_pool_, env, cfg,
-                                                            host_info());
+                                                            host_info(core_.uses_msl()));
             if (programs[i].info.requires_layer_emulation) {
                 core_.log_once("gpu: shader: unimplemented: layer emulation");
             }
@@ -473,8 +481,9 @@ bool ShaderCache::translate(const Entry &entry, Variant &variant, GpuMemory &mem
             const uint32_t stage = i - 1;
             const Shader::RuntimeInfo info = runtime_info(program, previous, regs, topology);
             Shader::Maxwell::ConvertLegacyToGeneric(program, info);
-            pipeline->glsl[stage] = Shader::Backend::GLSL::EmitGLSL(profile(), info, program,
-                                                                    bindings);
+            pipeline->glsl[stage] = core_.uses_msl()
+                ? Shader::Backend::MSL::EmitMSL(profile(), info, program, bindings)
+                : Shader::Backend::GLSL::EmitGLSL(profile(), info, program, bindings);
             pipeline->info[stage] = program.info;
             pipeline->present[stage] = true;
             previous = &program;

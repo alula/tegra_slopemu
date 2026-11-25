@@ -270,7 +270,49 @@ vertex ClearOut clear_vs(uint vid [[vertex_id]]) {
 fragment float4 clear_fs(constant float4& color [[buffer(0)]]) {
     return color;
 }
+struct GsVertex { float4 gl_Position; float4 attr[16]; };
+struct GsPassOut {
+    float4 gl_Position [[position]];
+    float4 out_attr0 [[user(locn0)]]; float4 out_attr1 [[user(locn1)]];
+    float4 out_attr2 [[user(locn2)]]; float4 out_attr3 [[user(locn3)]];
+    float4 out_attr4 [[user(locn4)]]; float4 out_attr5 [[user(locn5)]];
+    float4 out_attr6 [[user(locn6)]]; float4 out_attr7 [[user(locn7)]];
+    float4 out_attr8 [[user(locn8)]]; float4 out_attr9 [[user(locn9)]];
+    float4 out_attr10 [[user(locn10)]]; float4 out_attr11 [[user(locn11)]];
+    float4 out_attr12 [[user(locn12)]]; float4 out_attr13 [[user(locn13)]];
+    float4 out_attr14 [[user(locn14)]]; float4 out_attr15 [[user(locn15)]];
+};
+vertex GsPassOut gs_passthrough_vs(device const GsVertex* verts [[buffer(20)]],
+                                   uint vid [[vertex_id]]) {
+    GsVertex v = verts[vid];
+    GsPassOut o{};
+    o.gl_Position = v.gl_Position;
+    o.out_attr0 = v.attr[0]; o.out_attr1 = v.attr[1]; o.out_attr2 = v.attr[2]; o.out_attr3 = v.attr[3];
+    o.out_attr4 = v.attr[4]; o.out_attr5 = v.attr[5]; o.out_attr6 = v.attr[6]; o.out_attr7 = v.attr[7];
+    o.out_attr8 = v.attr[8]; o.out_attr9 = v.attr[9]; o.out_attr10 = v.attr[10]; o.out_attr11 = v.attr[11];
+    o.out_attr12 = v.attr[12]; o.out_attr13 = v.attr[13]; o.out_attr14 = v.attr[14]; o.out_attr15 = v.attr[15];
+    return o;
+}
 )";
+
+struct GsVertexHost {
+    float pos[4];
+    float attr[16][4];
+};
+struct GsParamsHost {
+    uint32_t prim_count;
+    uint32_t verts_per_prim;
+    uint32_t out_topo;
+    uint32_t max_out_verts;
+    uint32_t indexed;
+    uint32_t base_vertex;
+};
+struct GsIndirectArgsHost {
+    uint32_t vertex_count;
+    uint32_t instance_count;
+    uint32_t vertex_start;
+    uint32_t base_instance;
+};
 
 std::mutex g_shared_mutex;
 id<MTLDevice> g_shared_device = nil;
@@ -288,12 +330,14 @@ public:
             if (clear_lib_) {
                 clear_vs_ = [clear_lib_ newFunctionWithName:@"clear_vs"];
                 clear_fs_ = [clear_lib_ newFunctionWithName:@"clear_fs"];
+                gs_pass_vs_ = [clear_lib_ newFunctionWithName:@"gs_passthrough_vs"];
             }
         }
     }
 
     ~MetalRenderer() override
     {
+        flush_cmd(true);
         for (auto &[tid, t] : targets_) {
             [t.texture release];
         }
@@ -313,9 +357,12 @@ public:
         for (auto &[k, m] : shader_modules_) {
             [m.vs release];
             [m.fs release];
+            [m.gs_pso release];
             [m.vs_lib release];
             [m.fs_lib release];
+            [m.gs_lib release];
         }
+        [gs_pass_vs_ release];
         [clear_vs_ release];
         [clear_fs_ release];
         [clear_lib_ release];
@@ -359,14 +406,13 @@ public:
                 UmaSlice raw_slice = pool_.wrap_or_stage(raw->data(), raw->size());
                 const uint32_t bpr = w * rt_format_bytes(format);
                 const uint32_t bpi = bpr * h;
-                id<MTLCommandBuffer> cmd = [queue_ commandBuffer];
+                id<MTLCommandBuffer> cmd = ensure_cmd();
                 id<MTLBuffer> lin = detiler_.upload_to_texture(
                     cmd, surface, 1, raw_slice.buffer, raw_slice.offset, raw->size(), raw->size(),
                     t.texture, bpr, bpi);
-                [cmd commit];
-                [cmd waitUntilCompleted];
-                pool_.recycle(lin);
-                pool_.release_slice(raw_slice);
+                pending_bufs_.push_back(lin);
+                pending_slices_.push_back(raw_slice);
+                maybe_flush_batch();
             }
         }
     }
@@ -384,13 +430,12 @@ public:
             if (!surface.covers_all_bytes()) {
                 std::memcpy([raw_buf contents], raw.data(), raw.size());
             }
-            id<MTLCommandBuffer> cmd = [queue_ commandBuffer];
+            id<MTLCommandBuffer> cmd = ensure_cmd();
             id<MTLBuffer> lin = detiler_.read_from_texture(cmd, t.texture, surface, raw_buf, 0,
                                                            raw.size(), bpr);
-            [cmd commit];
-            [cmd waitUntilCompleted];
+            pending_bufs_.push_back(lin);
+            flush_cmd(true);
             std::memcpy(raw.data(), [raw_buf contents], raw.size());
-            pool_.recycle(lin);
             pool_.recycle(raw_buf);
             return true;
         }
@@ -406,7 +451,7 @@ public:
             const Target &t = it->second;
             const bool full = (c.x0 == 0 && c.y0 == 0 && c.x1 >= t.width && c.y1 >= t.height &&
                                (c.color_mask & 0xf) == 0xf);
-            id<MTLCommandBuffer> cmd = [queue_ commandBuffer];
+            id<MTLCommandBuffer> cmd = ensure_cmd();
             MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
             rpd.colorAttachments[0].texture = t.texture;
             rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -434,7 +479,7 @@ public:
                     [enc endEncoding];
                 }
             }
-            [cmd commit];
+            maybe_flush_batch();
         }
     }
 
@@ -442,9 +487,15 @@ public:
     {
         auto it = targets_.find(target_id);
         if (it != targets_.end()) {
+            flush_cmd(true);
             [it->second.texture release];
             targets_.erase(it);
         }
+    }
+
+    void flush() override
+    {
+        flush_cmd(true);
     }
 
     bool has_texture(uint64_t key, uint64_t seq) const override
@@ -536,170 +587,363 @@ public:
                 vdesc_hash = hash_bytes(ah, sizeof(ah), vdesc_hash);
             }
 
-            id<MTLRenderPipelineState> pso =
-                get_render_pipeline(*in.pipeline, *mod, vdesc, vdesc_hash, rt_formats, in.regs);
-            if (!pso) {
+            const bool has_gs = in.pipeline->present[3] && mod->gs_pso != nil && gs_pass_vs_ != nil;
+            id<MTLRenderPipelineState> pso = has_gs
+                ? get_render_pipeline(*in.pipeline, gs_pass_vs_, mod->fs, nil, 0, rt_formats, in.regs, true)
+                : get_render_pipeline(*in.pipeline, mod->vs, mod->fs, vdesc, vdesc_hash, rt_formats, in.regs, true);
+            id<MTLRenderPipelineState> vs_cap_pso = has_gs
+                ? get_render_pipeline(*in.pipeline, mod->vs, nil, vdesc, vdesc_hash, rt_formats, in.regs, false)
+                : nil;
+            if (!pso || (has_gs && !vs_cap_pso)) {
                 for (auto &s : vertex_slices) pool_.release_slice(s);
                 return false;
             }
 
-            id<MTLCommandBuffer> cmd = [queue_ commandBuffer];
+            id<MTLCommandBuffer> cmd = ensure_cmd();
 
             /* Upload any new/updated textures first in the same command buffer. */
-            std::vector<id<MTLBuffer>> temp_lin_bufs;
-            std::vector<UmaSlice> temp_tex_slices;
             for (const TextureData &t : in.textures) {
                 if (t.key && !t.data.empty()) {
-                    upload_texture(cmd, t, temp_lin_bufs, temp_tex_slices);
+                    upload_texture(cmd, t, pending_bufs_, pending_slices_);
                 }
             }
 
-            id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
-            [enc setRenderPipelineState:pso];
-            apply_dynamic_state(enc, in.regs, target_width, target_height);
-
-            /* Bind vertex stream buffers. */
-            for (size_t b = 0; b < vertex_slices.size(); b++) {
-                if (vertex_slices[b].buffer) {
-                    [enc setVertexBuffer:vertex_slices[b].buffer
-                                  offset:vertex_slices[b].offset
-                                 atIndex:Shader::Backend::MSL::kVertexBufferBase + b];
-                }
-            }
-
-            /* Bind UBOs per stage (VertexB = 0, Fragment = 4). */
+            /* Prepare per-stage UBO slices (VertexB=0, Geometry=3, Fragment=4). */
             std::vector<UmaSlice> ubo_slices;
             size_t ubo_cursor = 0;
             const size_t vs_ubos = in.pipeline->info[0].constant_buffer_descriptors.size();
+            const size_t gs_ubos = has_gs ? in.pipeline->info[3].constant_buffer_descriptors.size() : 0;
             const size_t fs_ubos = in.pipeline->info[4].constant_buffer_descriptors.size();
-            for (size_t i = 0; i < vs_ubos && ubo_cursor < in.uniform_buffers.size(); i++, ubo_cursor++) {
-                const auto &u = in.uniform_buffers[ubo_cursor];
-                UmaSlice sl = pool_.wrap_or_stage(u.data(), u.size());
-                if (sl.buffer) {
-                    [enc setVertexBuffer:sl.buffer
-                                  offset:sl.offset
-                                 atIndex:Shader::Backend::MSL::kUniformBufferBase + i];
+            std::vector<UmaSlice> vs_ubo_list, gs_ubo_list, fs_ubo_list;
+            auto stage_ubos = [&](size_t count, std::vector<UmaSlice> &dst) {
+                for (size_t i = 0; i < count && ubo_cursor < in.uniform_buffers.size(); i++, ubo_cursor++) {
+                    const auto &u = in.uniform_buffers[ubo_cursor];
+                    UmaSlice sl = pool_.wrap_or_stage(u.data(), u.size());
+                    dst.push_back(sl);
+                    ubo_slices.push_back(sl);
                 }
-                ubo_slices.push_back(sl);
-            }
-            for (size_t i = 0; i < fs_ubos && ubo_cursor < in.uniform_buffers.size(); i++, ubo_cursor++) {
-                const auto &u = in.uniform_buffers[ubo_cursor];
-                UmaSlice sl = pool_.wrap_or_stage(u.data(), u.size());
-                if (sl.buffer) {
-                    [enc setFragmentBuffer:sl.buffer
-                                    offset:sl.offset
-                                   atIndex:Shader::Backend::MSL::kUniformBufferBase + i];
-                }
-                ubo_slices.push_back(sl);
-            }
+            };
+            stage_ubos(vs_ubos, vs_ubo_list);
+            stage_ubos(gs_ubos, gs_ubo_list);
+            stage_ubos(fs_ubos, fs_ubo_list);
 
-            /* State buffer (y_direction, render_area). */
             MslDrawState dstate{};
             const float scale_y = reg_float(in.regs, kViewportTransform0 + 1);
             const bool lower_left = in.regs[kWindowOrigin] & 1;
             dstate.y_direction = (scale_y < 0.0f) != lower_left ? -1.0f : 1.0f;
             dstate.render_area[0] = float(target_width);
             dstate.render_area[1] = float(target_height);
-            [enc setVertexBytes:&dstate length:sizeof(dstate) atIndex:Shader::Backend::MSL::kStateBufferIndex];
-            [enc setFragmentBytes:&dstate length:sizeof(dstate) atIndex:Shader::Backend::MSL::kStateBufferIndex];
 
-            /* Bind SSBOs per stage. */
+            /* Prepare per-stage SSBOs. */
             std::vector<id<MTLBuffer>> ssbo_bufs;
             size_t ssbo_cursor = 0;
             const size_t vs_ssbos = in.pipeline->info[0].storage_buffers_descriptors.size();
+            const size_t gs_ssbos = has_gs ? in.pipeline->info[3].storage_buffers_descriptors.size() : 0;
             const size_t fs_ssbos = in.pipeline->info[4].storage_buffers_descriptors.size();
+            std::vector<id<MTLBuffer>> vs_ssbo_list, gs_ssbo_list, fs_ssbo_list;
             bool need_wait = false;
-            for (size_t i = 0; i < vs_ssbos && ssbo_cursor < in.storage_buffers.size(); i++, ssbo_cursor++) {
-                const auto &b = in.storage_buffers[ssbo_cursor];
-                id<MTLBuffer> buf = pool_.acquire_shared(b.data.size());
-                std::memcpy([buf contents], b.data.data(), b.data.size());
-                [enc setVertexBuffer:buf offset:0 atIndex:Shader::Backend::MSL::kStorageBufferBase + i];
-                ssbo_bufs.push_back(buf);
-                need_wait |= b.written;
-            }
-            for (size_t i = 0; i < fs_ssbos && ssbo_cursor < in.storage_buffers.size(); i++, ssbo_cursor++) {
-                const auto &b = in.storage_buffers[ssbo_cursor];
-                id<MTLBuffer> buf = pool_.acquire_shared(b.data.size());
-                std::memcpy([buf contents], b.data.data(), b.data.size());
-                [enc setFragmentBuffer:buf offset:0 atIndex:Shader::Backend::MSL::kStorageBufferBase + i];
-                ssbo_bufs.push_back(buf);
-                need_wait |= b.written;
-            }
-
-            /* Bind textures and samplers per stage. */
-            const size_t vs_tex_count = in.pipeline->info[0].texture_descriptors.size() +
-                                        in.pipeline->info[0].texture_buffer_descriptors.size();
-            for (const TextureData &t : in.textures) {
-                id<MTLTexture> tex = nil;
-                id<MTLSamplerState> samp = nil;
-                if (t.key) {
-                    auto it = textures_.find(t.key);
-                    if (it != textures_.end()) {
-                        tex = it->second.view ? it->second.view : it->second.texture;
-                        samp = get_sampler(t.tsc);
-                    }
+            auto stage_ssbos = [&](size_t count, std::vector<id<MTLBuffer>> &dst) {
+                for (size_t i = 0; i < count && ssbo_cursor < in.storage_buffers.size(); i++, ssbo_cursor++) {
+                    const auto &b = in.storage_buffers[ssbo_cursor];
+                    id<MTLBuffer> buf = pool_.acquire_shared(b.data.size());
+                    std::memcpy([buf contents], b.data.data(), b.data.size());
+                    dst.push_back(buf);
+                    ssbo_bufs.push_back(buf);
+                    need_wait |= b.written;
                 }
-                if (t.unit < vs_tex_count) {
-                    [enc setVertexTexture:tex atIndex:t.unit];
-                    [enc setVertexSamplerState:samp atIndex:t.unit & 15u];
-                } else {
-                    const uint32_t fs_unit = t.unit - uint32_t(vs_tex_count);
-                    [enc setFragmentTexture:tex atIndex:fs_unit];
-                    [enc setFragmentSamplerState:samp atIndex:fs_unit & 15u];
-                }
-            }
+            };
+            stage_ssbos(vs_ssbos, vs_ssbo_list);
+            stage_ssbos(gs_ssbos, gs_ssbo_list);
+            stage_ssbos(fs_ssbos, fs_ssbo_list);
 
-            /* Issue draw call. */
             const DrawCall &call = in.call;
             UmaSlice idx_slice{};
+            MTLIndexType itype = MTLIndexTypeUInt32;
+            std::vector<uint32_t> gs_idx_u32;
+            uint32_t max_vid = call.first + call.count;
             if (call.indexed) {
-                MTLIndexType itype = MTLIndexTypeUInt32;
                 if (call.index_format == kIndexU8) {
                     std::vector<uint16_t> expanded(in.indices.size());
+                    gs_idx_u32.resize(in.indices.size());
+                    max_vid = 0;
                     for (size_t k = 0; k < in.indices.size(); k++) {
                         expanded[k] = in.indices[k];
+                        gs_idx_u32[k] = in.indices[k];
+                        max_vid = std::max<uint32_t>(max_vid, in.indices[k] + call.base_vertex + 1);
                     }
                     idx_slice = pool_.wrap_or_stage(expanded.data(), expanded.size() * 2);
                     itype = MTLIndexTypeUInt16;
+                } else if (call.index_format == kIndexU16) {
+                    idx_slice = pool_.wrap_or_stage(in.indices.data(), in.indices.size());
+                    itype = MTLIndexTypeUInt16;
+                    if (has_gs) {
+                        const size_t n = in.indices.size() / 2;
+                        const auto *p16 = reinterpret_cast<const uint16_t *>(in.indices.data());
+                        gs_idx_u32.resize(n);
+                        max_vid = 0;
+                        for (size_t k = 0; k < n; k++) {
+                            gs_idx_u32[k] = p16[k];
+                            max_vid = std::max<uint32_t>(max_vid, p16[k] + call.base_vertex + 1);
+                        }
+                    }
                 } else {
                     idx_slice = pool_.wrap_or_stage(in.indices.data(), in.indices.size());
-                    itype = call.index_format == kIndexU16 ? MTLIndexTypeUInt16
-                                                           : MTLIndexTypeUInt32;
+                    itype = MTLIndexTypeUInt32;
+                    if (has_gs) {
+                        const size_t n = in.indices.size() / 4;
+                        const auto *p32 = reinterpret_cast<const uint32_t *>(in.indices.data());
+                        gs_idx_u32.assign(p32, p32 + n);
+                        max_vid = 0;
+                        for (size_t k = 0; k < n; k++) {
+                            max_vid = std::max<uint32_t>(max_vid, p32[k] + call.base_vertex + 1);
+                        }
+                    }
                 }
-                if (idx_slice.buffer) {
-                    [enc drawIndexedPrimitives:*prim
-                                    indexCount:call.count
-                                     indexType:itype
-                                   indexBuffer:idx_slice.buffer
-                             indexBufferOffset:idx_slice.offset
-                                 instanceCount:call.instance_count
-                                    baseVertex:call.base_vertex
-                                  baseInstance:call.base_instance];
+            }
+
+            const size_t vs_tex_count = in.pipeline->info[0].texture_descriptors.size() +
+                                        in.pipeline->info[0].texture_buffer_descriptors.size();
+            const size_t gs_tex_count = has_gs
+                ? (in.pipeline->info[3].texture_descriptors.size() +
+                   in.pipeline->info[3].texture_buffer_descriptors.size())
+                : 0;
+
+            if (has_gs) {
+                /* 3-stage Metal GS emulation: VS capture -> GS compute -> Indirect render. */
+                const uint32_t verts_per_prim =
+                    (call.topology == Topology::Points) ? 1u :
+                    (call.topology == Topology::Lines || call.topology == Topology::LineStrip) ? 2u : 3u;
+                const uint32_t prim_count = call.count / verts_per_prim;
+                if (prim_count == 0) {
+                    if (idx_slice.buffer) pool_.release_slice(idx_slice);
+                    for (auto &s : ubo_slices) pool_.release_slice(s);
+                    for (auto &s : vertex_slices) pool_.release_slice(s);
+                    for (id<MTLBuffer> b : ssbo_bufs) pool_.recycle(b);
+                    return true;
+                }
+                const uint32_t max_gs_in = std::max<uint32_t>(max_vid, 1);
+                const uint32_t max_out_per_prim = std::max<uint32_t>(in.pipeline->gs_output_vertices, 4) * 3;
+                const uint32_t max_out_verts = std::min<uint32_t>(prim_count * max_out_per_prim, 65536u);
+
+                id<MTLBuffer> gs_in_buf = pool_.acquire_shared(size_t(max_gs_in) * sizeof(GsVertexHost));
+                id<MTLBuffer> gs_out_buf = pool_.acquire_shared(size_t(max_out_verts) * sizeof(GsVertexHost));
+                id<MTLBuffer> gs_ind_buf = pool_.acquire_shared(sizeof(GsIndirectArgsHost));
+                GsIndirectArgsHost init_ind{ 0, 1, 0, 0 };
+                std::memcpy([gs_ind_buf contents], &init_ind, sizeof(init_ind));
+
+                id<MTLBuffer> gs_idx_buf = pool_.acquire_shared(std::max<size_t>(gs_idx_u32.size() * 4, 16));
+                if (!gs_idx_u32.empty()) {
+                    std::memcpy([gs_idx_buf contents], gs_idx_u32.data(), gs_idx_u32.size() * 4);
+                }
+
+                /* Pass 1: Vertex capture (rasterizationEnabled = NO). */
+                id<MTLRenderCommandEncoder> cap = [cmd renderCommandEncoderWithDescriptor:rpd];
+                [cap setRenderPipelineState:vs_cap_pso];
+                for (size_t b = 0; b < vertex_slices.size(); b++) {
+                    if (vertex_slices[b].buffer) {
+                        [cap setVertexBuffer:vertex_slices[b].buffer offset:vertex_slices[b].offset
+                                     atIndex:Shader::Backend::MSL::kVertexBufferBase + b];
+                    }
+                }
+                for (size_t i = 0; i < vs_ubo_list.size(); i++) {
+                    if (vs_ubo_list[i].buffer) {
+                        [cap setVertexBuffer:vs_ubo_list[i].buffer offset:vs_ubo_list[i].offset
+                                     atIndex:Shader::Backend::MSL::kUniformBufferBase + i];
+                    }
+                }
+                [cap setVertexBytes:&dstate length:sizeof(dstate) atIndex:Shader::Backend::MSL::kStateBufferIndex];
+                for (size_t i = 0; i < vs_ssbo_list.size(); i++) {
+                    [cap setVertexBuffer:vs_ssbo_list[i] offset:0 atIndex:Shader::Backend::MSL::kStorageBufferBase + i];
+                }
+                [cap setVertexBuffer:gs_in_buf offset:0 atIndex:Shader::Backend::MSL::kGsCaptureBufferIndex];
+                for (const TextureData &t : in.textures) {
+                    if (t.unit < vs_tex_count && t.key) {
+                        auto it = textures_.find(t.key);
+                        if (it != textures_.end()) {
+                            [cap setVertexTexture:(it->second.view ? it->second.view : it->second.texture) atIndex:t.unit];
+                            [cap setVertexSamplerState:get_sampler(t.tsc) atIndex:t.unit & 15u];
+                        }
+                    }
+                }
+                if (call.indexed && idx_slice.buffer) {
+                    [cap drawIndexedPrimitives:MTLPrimitiveTypePoint indexCount:call.count
+                                     indexType:itype indexBuffer:idx_slice.buffer
+                             indexBufferOffset:idx_slice.offset instanceCount:1
+                                    baseVertex:call.base_vertex baseInstance:call.base_instance];
+                } else {
+                    [cap drawPrimitives:MTLPrimitiveTypePoint vertexStart:call.first vertexCount:call.count];
+                }
+                [cap endEncoding];
+
+                /* Pass 2: Geometry Shader compute kernel. */
+                GsParamsHost gsp{};
+                gsp.prim_count = prim_count;
+                gsp.verts_per_prim = verts_per_prim;
+                const auto out_topo = in.pipeline->gs_output_topology;
+                gsp.out_topo = (out_topo == Shader::OutputTopology::PointList) ? 0u :
+                               (out_topo == Shader::OutputTopology::LineStrip) ? 1u : 2u;
+                gsp.max_out_verts = max_out_verts;
+                gsp.indexed = call.indexed ? 1u : 0u;
+                gsp.base_vertex = call.base_vertex;
+
+                id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
+                [comp setComputePipelineState:mod->gs_pso];
+                for (size_t i = 0; i < gs_ubo_list.size(); i++) {
+                    if (gs_ubo_list[i].buffer) {
+                        [comp setBuffer:gs_ubo_list[i].buffer offset:gs_ubo_list[i].offset
+                                atIndex:Shader::Backend::MSL::kUniformBufferBase + i];
+                    }
+                }
+                for (size_t i = 0; i < gs_ssbo_list.size(); i++) {
+                    [comp setBuffer:gs_ssbo_list[i] offset:0 atIndex:Shader::Backend::MSL::kStorageBufferBase + i];
+                }
+                [comp setBuffer:gs_in_buf offset:0 atIndex:20];
+                [comp setBuffer:gs_out_buf offset:0 atIndex:21];
+                [comp setBuffer:gs_ind_buf offset:0 atIndex:22];
+                [comp setBytes:&gsp length:sizeof(gsp) atIndex:23];
+                [comp setBuffer:gs_idx_buf offset:0 atIndex:24];
+                for (const TextureData &t : in.textures) {
+                    if (t.unit >= vs_tex_count && t.unit < vs_tex_count + gs_tex_count && t.key) {
+                        auto it = textures_.find(t.key);
+                        if (it != textures_.end()) {
+                            const uint32_t gu = t.unit - uint32_t(vs_tex_count);
+                            [comp setTexture:(it->second.view ? it->second.view : it->second.texture) atIndex:gu];
+                            [comp setSamplerState:get_sampler(t.tsc) atIndex:gu & 15u];
+                        }
+                    }
+                }
+                const NSUInteger tg = std::min<NSUInteger>(mod->gs_pso.maxTotalThreadsPerThreadgroup, 64);
+                [comp dispatchThreads:MTLSizeMake(prim_count, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+                [comp endEncoding];
+
+                /* Pass 3: Render pass with passthrough VS + Fragment shader via indirect draw. */
+                id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+                [enc setRenderPipelineState:pso];
+                apply_dynamic_state(enc, in.regs, target_width, target_height);
+                [enc setVertexBuffer:gs_out_buf offset:0 atIndex:20];
+                for (size_t i = 0; i < fs_ubo_list.size(); i++) {
+                    if (fs_ubo_list[i].buffer) {
+                        [enc setFragmentBuffer:fs_ubo_list[i].buffer offset:fs_ubo_list[i].offset
+                                       atIndex:Shader::Backend::MSL::kUniformBufferBase + i];
+                    }
+                }
+                [enc setFragmentBytes:&dstate length:sizeof(dstate) atIndex:Shader::Backend::MSL::kStateBufferIndex];
+                for (size_t i = 0; i < fs_ssbo_list.size(); i++) {
+                    [enc setFragmentBuffer:fs_ssbo_list[i] offset:0 atIndex:Shader::Backend::MSL::kStorageBufferBase + i];
+                }
+                for (const TextureData &t : in.textures) {
+                    if (t.unit >= vs_tex_count + gs_tex_count && t.key) {
+                        auto it = textures_.find(t.key);
+                        if (it != textures_.end()) {
+                            const uint32_t fu = t.unit - uint32_t(vs_tex_count + gs_tex_count);
+                            [enc setFragmentTexture:(it->second.view ? it->second.view : it->second.texture) atIndex:fu];
+                            [enc setFragmentSamplerState:get_sampler(t.tsc) atIndex:fu & 15u];
+                        }
+                    }
+                }
+                const MTLPrimitiveType out_prim =
+                    gsp.out_topo == 0u ? MTLPrimitiveTypePoint :
+                    gsp.out_topo == 1u ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
+                [enc drawPrimitives:out_prim indirectBuffer:gs_ind_buf indirectBufferOffset:0];
+                [enc endEncoding];
+
+                pending_bufs_.push_back(gs_in_buf);
+                pending_bufs_.push_back(gs_out_buf);
+                pending_bufs_.push_back(gs_ind_buf);
+                pending_bufs_.push_back(gs_idx_buf);
+            } else {
+                id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+                [enc setRenderPipelineState:pso];
+                apply_dynamic_state(enc, in.regs, target_width, target_height);
+
+                for (size_t b = 0; b < vertex_slices.size(); b++) {
+                    if (vertex_slices[b].buffer) {
+                        [enc setVertexBuffer:vertex_slices[b].buffer
+                                      offset:vertex_slices[b].offset
+                                     atIndex:Shader::Backend::MSL::kVertexBufferBase + b];
+                    }
+                }
+                for (size_t i = 0; i < vs_ubo_list.size(); i++) {
+                    if (vs_ubo_list[i].buffer) {
+                        [enc setVertexBuffer:vs_ubo_list[i].buffer
+                                      offset:vs_ubo_list[i].offset
+                                     atIndex:Shader::Backend::MSL::kUniformBufferBase + i];
+                    }
+                }
+                for (size_t i = 0; i < fs_ubo_list.size(); i++) {
+                    if (fs_ubo_list[i].buffer) {
+                        [enc setFragmentBuffer:fs_ubo_list[i].buffer
+                                        offset:fs_ubo_list[i].offset
+                                       atIndex:Shader::Backend::MSL::kUniformBufferBase + i];
+                    }
+                }
+                [enc setVertexBytes:&dstate length:sizeof(dstate) atIndex:Shader::Backend::MSL::kStateBufferIndex];
+                [enc setFragmentBytes:&dstate length:sizeof(dstate) atIndex:Shader::Backend::MSL::kStateBufferIndex];
+
+                for (size_t i = 0; i < vs_ssbo_list.size(); i++) {
+                    [enc setVertexBuffer:vs_ssbo_list[i] offset:0 atIndex:Shader::Backend::MSL::kStorageBufferBase + i];
+                }
+                for (size_t i = 0; i < fs_ssbo_list.size(); i++) {
+                    [enc setFragmentBuffer:fs_ssbo_list[i] offset:0 atIndex:Shader::Backend::MSL::kStorageBufferBase + i];
+                }
+
+                for (const TextureData &t : in.textures) {
+                    id<MTLTexture> tex = nil;
+                    id<MTLSamplerState> samp = nil;
+                    if (t.key) {
+                        auto it = textures_.find(t.key);
+                        if (it != textures_.end()) {
+                            tex = it->second.view ? it->second.view : it->second.texture;
+                            samp = get_sampler(t.tsc);
+                        }
+                    }
+                    if (t.unit < vs_tex_count) {
+                        [enc setVertexTexture:tex atIndex:t.unit];
+                        [enc setVertexSamplerState:samp atIndex:t.unit & 15u];
+                    } else {
+                        const uint32_t fs_unit = t.unit - uint32_t(vs_tex_count);
+                        [enc setFragmentTexture:tex atIndex:fs_unit];
+                        [enc setFragmentSamplerState:samp atIndex:fs_unit & 15u];
+                    }
+                }
+
+                if (call.indexed) {
+                    if (idx_slice.buffer) {
+                        [enc drawIndexedPrimitives:*prim
+                                        indexCount:call.count
+                                         indexType:itype
+                                       indexBuffer:idx_slice.buffer
+                                 indexBufferOffset:idx_slice.offset
+                                     instanceCount:call.instance_count
+                                        baseVertex:call.base_vertex
+                                      baseInstance:call.base_instance];
+                    }
+                } else {
+                    [enc drawPrimitives:*prim
+                            vertexStart:call.first
+                            vertexCount:call.count
+                          instanceCount:call.instance_count
+                           baseInstance:call.base_instance];
+                }
+                [enc endEncoding];
+            }
+            if (idx_slice.buffer) pending_slices_.push_back(idx_slice);
+            for (auto &s : ubo_slices) pending_slices_.push_back(s);
+            for (auto &s : vertex_slices) pending_slices_.push_back(s);
+
+            if (need_wait) {
+                flush_cmd(true);
+                for (size_t i = 0; i < ssbo_bufs.size() && i < in.storage_buffers.size(); i++) {
+                    if (in.storage_buffers[i].written) {
+                        std::memcpy(in.storage_buffers[i].data.data(), [ssbo_bufs[i] contents],
+                                    in.storage_buffers[i].data.size());
+                    }
+                    pool_.recycle(ssbo_bufs[i]);
                 }
             } else {
-                [enc drawPrimitives:*prim
-                        vertexStart:call.first
-                        vertexCount:call.count
-                      instanceCount:call.instance_count
-                       baseInstance:call.base_instance];
+                for (id<MTLBuffer> b : ssbo_bufs) pending_bufs_.push_back(b);
+                maybe_flush_batch();
             }
-
-            [enc endEncoding];
-            [cmd commit];
-            [cmd waitUntilCompleted];
-
-            for (size_t i = 0; i < ssbo_bufs.size() && i < in.storage_buffers.size(); i++) {
-                if (in.storage_buffers[i].written) {
-                    std::memcpy(in.storage_buffers[i].data.data(), [ssbo_bufs[i] contents],
-                                in.storage_buffers[i].data.size());
-                }
-                pool_.recycle(ssbo_bufs[i]);
-            }
-            pool_.release_slice(idx_slice);
-            for (auto &s : ubo_slices) pool_.release_slice(s);
-            for (auto &s : vertex_slices) pool_.release_slice(s);
-            for (auto &s : temp_tex_slices) pool_.release_slice(s);
-            for (id<MTLBuffer> b : temp_lin_bufs) pool_.recycle(b);
             evict_textures(in);
             return true;
         }
@@ -709,8 +953,10 @@ private:
     struct ShaderModule {
         id<MTLLibrary> vs_lib = nil;
         id<MTLLibrary> fs_lib = nil;
+        id<MTLLibrary> gs_lib = nil;
         id<MTLFunction> vs = nil;
         id<MTLFunction> fs = nil;
+        id<MTLComputePipelineState> gs_pso = nil;
     };
 
     struct CachedTexture {
@@ -753,18 +999,41 @@ private:
         } else {
             mod.fs = [mod.fs_lib newFunctionWithName:@"main0"];
         }
+
+        if (pipeline.present[3]) {
+            NSString *gs_src = [NSString stringWithUTF8String:pipeline.glsl[3].c_str()];
+            mod.gs_lib = [device_ newLibraryWithSource:gs_src options:nil error:&err];
+            if (!mod.gs_lib) {
+                core_.log_once("gpu: metal: gs compile failed for %" PRIx64 ": %s", pipeline.id,
+                               err ? [[err localizedDescription] UTF8String] : "unknown");
+            } else {
+                id<MTLFunction> gs_fn = [mod.gs_lib newFunctionWithName:@"main0"];
+                mod.gs_pso = [device_ newComputePipelineStateWithFunction:gs_fn error:&err];
+                [gs_fn release];
+                if (!mod.gs_pso) {
+                    core_.log_once("gpu: metal: gs pso failed for %" PRIx64 ": %s", pipeline.id,
+                                   err ? [[err localizedDescription] UTF8String] : "unknown");
+                }
+            }
+        }
         auto [ins, _] = shader_modules_.emplace(pipeline.id, mod);
         return &ins->second;
     }
 
     id<MTLRenderPipelineState> get_render_pipeline(const GraphicsPipeline &pipeline,
-                                                   const ShaderModule &mod,
+                                                   id<MTLFunction> vs_fn,
+                                                   id<MTLFunction> fs_fn,
                                                    MTLVertexDescriptor *vdesc,
                                                    uint64_t vdesc_hash,
                                                    const MTLPixelFormat rt_formats[kNumRenderTargets],
-                                                   const EngineRegs &r)
+                                                   const EngineRegs &r,
+                                                   bool rasterize_override = true)
     {
         uint64_t key = hash_bytes(&pipeline.id, sizeof(pipeline.id));
+        const uint64_t fn_tag = (reinterpret_cast<uintptr_t>(vs_fn) ^
+                                 (reinterpret_cast<uintptr_t>(fs_fn) << 1)) ^
+                                (rasterize_override ? 0ull : 0x55aa55aaull);
+        key = hash_bytes(&fn_tag, sizeof(fn_tag), key);
         key = hash_bytes(&vdesc_hash, sizeof(vdesc_hash), key);
         key = hash_bytes(rt_formats, sizeof(MTLPixelFormat) * kNumRenderTargets, key);
         const uint32_t blend_meta[2] = { r[kColorMaskCommon], r[kBlendPerTargetEnabled] };
@@ -792,10 +1061,10 @@ private:
         }
 
         MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
-        desc.vertexFunction = mod.vs;
-        desc.fragmentFunction = mod.fs;
+        desc.vertexFunction = vs_fn;
+        desc.fragmentFunction = rasterize_override ? fs_fn : nil;
         desc.vertexDescriptor = vdesc;
-        desc.rasterizationEnabled = r[kRasterizeEnable] != 0;
+        desc.rasterizationEnabled = rasterize_override && (r[kRasterizeEnable] != 0);
 
         const bool per_target = r[kBlendPerTargetEnabled] != 0;
         for (uint32_t i = 0; i < kNumRenderTargets; i++) {
@@ -1051,14 +1320,58 @@ private:
         textures_ = std::move(keep);
     }
 
+    id<MTLCommandBuffer> ensure_cmd()
+    {
+        if (!pending_cmd_) {
+            pending_cmd_ = [[queue_ commandBuffer] retain];
+            pending_ops_ = 0;
+        }
+        pending_ops_++;
+        return pending_cmd_;
+    }
+
+    void flush_cmd(bool wait)
+    {
+        if (!pending_cmd_) {
+            return;
+        }
+        [pending_cmd_ commit];
+        if (wait) {
+            [pending_cmd_ waitUntilCompleted];
+        }
+        [pending_cmd_ release];
+        pending_cmd_ = nil;
+        pending_ops_ = 0;
+        for (auto &s : pending_slices_) {
+            pool_.release_slice(s);
+        }
+        pending_slices_.clear();
+        for (id<MTLBuffer> b : pending_bufs_) {
+            pool_.recycle(b);
+        }
+        pending_bufs_.clear();
+    }
+
+    void maybe_flush_batch()
+    {
+        if (pending_ops_ >= 32) {
+            flush_cmd(true);
+        }
+    }
+
     Core &core_;
     id<MTLDevice> device_ = nil;
     id<MTLCommandQueue> queue_ = nil;
+    id<MTLCommandBuffer> pending_cmd_ = nil;
+    uint32_t pending_ops_ = 0;
+    std::vector<UmaSlice> pending_slices_;
+    std::vector<id<MTLBuffer>> pending_bufs_;
     UmaBufferPool pool_;
     Detiler detiler_;
     id<MTLLibrary> clear_lib_ = nil;
     id<MTLFunction> clear_vs_ = nil;
     id<MTLFunction> clear_fs_ = nil;
+    id<MTLFunction> gs_pass_vs_ = nil;
     std::unordered_map<uint64_t, Target> targets_;
     std::unordered_map<uint64_t, ShaderModule> shader_modules_;
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> pipelines_;

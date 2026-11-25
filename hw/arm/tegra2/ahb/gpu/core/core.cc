@@ -33,11 +33,20 @@ void Core::submit(const TegraGpuChannelDesc &desc, uint32_t get, uint32_t put)
     }
     channel->submit(desc.gpfifo_base, desc.gpfifo_entries, get, put);
     targets_.flush();
+    if (renderer_) {
 #ifdef TEGRA_GPU_HAVE_GL
-    if (gl_ && renderer_ && renderer_->capturing()) {
-        gl_->run([this] { renderer_->end_capture(); });
-    }
+        if (gl_) {
+            gl_->run([this] {
+                renderer_->flush();
+                if (renderer_->capturing()) {
+                    renderer_->end_capture();
+                }
+            });
+            return;
+        }
 #endif
+        renderer_->flush();
+    }
 }
 
 bool Core::init_gl(const std::string &drm_device)

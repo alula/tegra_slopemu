@@ -31,10 +31,12 @@ class GpuMemory;
 constexpr uint32_t kNumHostStages = 5;
 
 struct GraphicsPipeline {
-    uint64_t id = 0; /* a hash of the GLSL: equal ids, equal programs */
+    uint64_t id = 0; /* a hash of the GLSL/MSL: equal ids, equal programs */
     std::array<bool, kNumHostStages> present{};
     std::array<std::string, kNumHostStages> glsl;
     std::array<Shader::Info, kNumHostStages> info;
+    uint32_t gs_output_vertices = 0;
+    Shader::OutputTopology gs_output_topology = Shader::OutputTopology::TriangleStrip;
 };
 
 class ShaderCache {

@@ -16,16 +16,19 @@ inline constexpr u32 kUniformBufferBase = 0;
 inline constexpr u32 kMaxUniformBuffers = 11;
 inline constexpr u32 kStateBufferIndex = 11;
 inline constexpr u32 kStorageBufferBase = 12;
-inline constexpr u32 kMaxStorageBuffers = 8;
+inline constexpr u32 kMaxStorageBuffers = 7;
+inline constexpr u32 kGsCaptureBufferIndex = 19;
 inline constexpr u32 kVertexBufferBase = 20;
 inline constexpr u32 kMaxVertexBuffers = 11;
+inline constexpr u32 kMaxGsGenerics = 16;
 
 [[nodiscard]] std::string EmitMSL(const Profile& profile, const RuntimeInfo& runtime_info,
-                                  IR::Program& program, Bindings& bindings);
+                                  IR::Program& program, Bindings& bindings,
+                                  bool emit_gs_capture = false);
 
 [[nodiscard]] inline std::string EmitMSL(const Profile& profile, IR::Program& program) {
     Bindings binding;
-    return EmitMSL(profile, {}, program, binding);
+    return EmitMSL(profile, {}, program, binding, false);
 }
 
 } // namespace Shader::Backend::MSL

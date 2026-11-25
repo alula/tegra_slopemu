@@ -136,9 +136,9 @@ std::string_view MslImageType(TextureType type, bool is_written, bool is_read) {
 } // namespace
 
 EmitContext::EmitContext(IR::Program& program, Bindings& bindings, const Profile& profile_,
-                         const RuntimeInfo& runtime_info_)
+                         const RuntimeInfo& runtime_info_, bool emit_gs_capture_)
     : info{program.info}, profile{profile_}, runtime_info{runtime_info_}, stage{program.stage},
-      stage_name{StageName(program.stage)} {
+      stage_name{StageName(program.stage)}, emit_gs_capture{emit_gs_capture_} {
     header += "#include <metal_stdlib>\nusing namespace metal;\n\n";
     DefineHelperFunctions();
     SetupStageIO();
@@ -188,7 +188,10 @@ void EmitContext::DefineHelperFunctions() {
         "inline uint usubBorrow(uint a, uint b, thread uint& borrow) {\n"
         "  borrow = a < b ? 1u : 0u; return a - b;\n"
         "}\n"
-        "struct MslDrawState { float y_direction; float4 render_area; };\n";
+        "struct MslDrawState { float y_direction; float4 render_area; };\n"
+        "struct GsVertex { float4 gl_Position; float4 attr[16]; };\n"
+        "struct GsIndirectArgs { atomic_uint vertex_count; uint instance_count; uint vertex_start; uint base_instance; };\n"
+        "struct GsParams { uint prim_count; uint verts_per_prim; uint out_topo; uint max_out_verts; uint indexed; uint base_vertex; };\n";
 
     if (info.uses_fswzadd) {
         header += "constant float FSWZ_A[4] = {-1.f, 1.f, -1.f, 0.f};\n"
@@ -213,8 +216,12 @@ void EmitContext::SetupStageIO() {
             header += "struct StageIn {\n" + in_struct + "};\n\n";
             entry_params.push_back("StageIn stage_in [[stage_in]]");
         }
-        if (info.loads[IR::Attribute::VertexId]) {
+        if (info.loads[IR::Attribute::VertexId] || emit_gs_capture) {
             entry_params.push_back("uint gl_VertexID [[vertex_id]]");
+        }
+        if (emit_gs_capture) {
+            entry_params.push_back(
+                std::format("device GsVertex* gs_capture [[buffer({})]]", kGsCaptureBufferIndex));
         }
         if (info.loads[IR::Attribute::InstanceId]) {
             entry_params.push_back("uint gl_InstanceID [[instance_id]]");
@@ -293,6 +300,22 @@ void EmitContext::SetupStageIO() {
             header += "  float4 frag_color0 [[color(0)]];\n";
         }
         header += "};\n\n";
+    } else if (stage == Stage::Geometry) {
+        has_stage_out = true;
+        for (u32 i = 0; i < IR::NUM_GENERICS; ++i) {
+            if (info.stores.Generic(i)) {
+                generic_outputs[i] = true;
+            }
+            if (info.loads.Generic(i)) {
+                generic_inputs[i] = true;
+            }
+        }
+        entry_params.push_back("device const GsVertex* gs_in [[buffer(20)]]");
+        entry_params.push_back("device GsVertex* gs_out [[buffer(21)]]");
+        entry_params.push_back("device GsIndirectArgs* gs_indirect [[buffer(22)]]");
+        entry_params.push_back("constant GsParams& gs_params [[buffer(23)]]");
+        entry_params.push_back("device const uint* gs_indices [[buffer(24)]]");
+        entry_params.push_back("uint gs_gid [[thread_position_in_grid]]");
     } else if (stage == Stage::Compute) {
         entry_params.push_back("uint3 gl_WorkGroupID [[threadgroup_position_in_grid]]");
         entry_params.push_back("uint3 gl_LocalInvocationID [[thread_position_in_threadgroup]]");
@@ -392,7 +415,7 @@ std::string EmitContext::BuildEntrySignature(u32 shared_memory_size) const {
         sig += "vertex StageOut main0(\n";
     } else if (stage == Stage::Fragment) {
         sig += "fragment StageOut main0(\n";
-    } else if (stage == Stage::Compute) {
+    } else if (stage == Stage::Compute || stage == Stage::Geometry) {
         sig += "kernel void main0(\n";
     } else {
         sig += "void main0(\n";
@@ -405,7 +428,13 @@ std::string EmitContext::BuildEntrySignature(u32 shared_memory_size) const {
         sig += "\n";
     }
     sig += ") {\n";
-    if (has_stage_out) {
+    if (stage == Stage::Geometry) {
+        sig += "if (gs_gid >= gs_params.prim_count) return;\n"
+               "uint gs_base = gs_gid * gs_params.verts_per_prim;\n"
+               "GsVertex stage_out{};\n"
+               "GsVertex gs_strip0{}, gs_strip1{};\n"
+               "uint gs_strip_n = 0u;\n";
+    } else if (has_stage_out) {
         sig += "StageOut stage_out{};\n";
     }
     if (shared_memory_size > 0 && stage == Stage::Compute) {
@@ -415,6 +444,19 @@ std::string EmitContext::BuildEntrySignature(u32 shared_memory_size) const {
 }
 
 std::string EmitContext::BuildReturnStatement() const {
+    if (stage == Stage::Geometry) {
+        return "return;";
+    }
+    if (emit_gs_capture && (stage == Stage::VertexA || stage == Stage::VertexB)) {
+        std::string cap = "{ GsVertex _gv{}; _gv.gl_Position = stage_out.gl_Position;";
+        for (u32 i = 0; i < kMaxGsGenerics; ++i) {
+            if (generic_outputs[i]) {
+                cap += std::format(" _gv.attr[{}] = stage_out.out_attr{};", i, i);
+            }
+        }
+        cap += " gs_capture[gl_VertexID] = _gv; } return stage_out;";
+        return cap;
+    }
     if (has_stage_out) {
         return "return stage_out;";
     }

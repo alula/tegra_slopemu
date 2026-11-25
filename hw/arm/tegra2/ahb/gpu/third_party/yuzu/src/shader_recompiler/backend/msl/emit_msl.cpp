@@ -242,12 +242,49 @@ void EmitPrologue(EmitContext& ctx) {
                 ctx.Add("stage_out.out_attr{}=float4(0.0f,0.0f,0.0f,1.0f);", i);
             }
         }
+    } else if (ctx.stage == Stage::Geometry) {
+        ctx.Add("stage_out.gl_Position=float4(0.0f,0.0f,0.0f,1.0f);");
+        for (u32 i = 0; i < kMaxGsGenerics; ++i) {
+            if (ctx.generic_outputs[i]) {
+                ctx.Add("stage_out.attr[{}]=float4(0.0f,0.0f,0.0f,1.0f);", i);
+            }
+        }
     }
 }
 void EmitEpilogue(EmitContext&) {}
 void EmitDemoteToHelperInvocation(EmitContext& ctx) { ctx.Add("discard_fragment();"); }
-void EmitEmitVertex(EmitContext&, const IR::Value&) { MslNotImplemented(); }
-void EmitEndPrimitive(EmitContext&, const IR::Value&) { MslNotImplemented(); }
+void EmitEmitVertex(EmitContext& ctx, const IR::Value& stream) {
+    (void)ctx.var_alloc.Consume(stream);
+    if (ctx.stage != Stage::Geometry) {
+        return;
+    }
+    ctx.Add(
+        "if (gs_params.out_topo == 0u) {\n"
+        "  uint _d = atomic_fetch_add_explicit(&gs_indirect->vertex_count, 1u, memory_order_relaxed);\n"
+        "  if (_d < gs_params.max_out_verts) { gs_out[_d] = stage_out; }\n"
+        "} else if (gs_params.out_topo == 1u) {\n"
+        "  if (gs_strip_n >= 1u) {\n"
+        "    uint _d = atomic_fetch_add_explicit(&gs_indirect->vertex_count, 2u, memory_order_relaxed);\n"
+        "    if (_d + 1u < gs_params.max_out_verts) { gs_out[_d] = gs_strip0; gs_out[_d + 1u] = stage_out; }\n"
+        "  }\n"
+        "  gs_strip0 = stage_out; gs_strip_n++;\n"
+        "} else {\n"
+        "  if (gs_strip_n >= 2u) {\n"
+        "    uint _d = atomic_fetch_add_explicit(&gs_indirect->vertex_count, 3u, memory_order_relaxed);\n"
+        "    if (_d + 2u < gs_params.max_out_verts) {\n"
+        "      if ((gs_strip_n & 1u) == 0u) { gs_out[_d] = gs_strip0; gs_out[_d + 1u] = gs_strip1; gs_out[_d + 2u] = stage_out; }\n"
+        "      else { gs_out[_d] = gs_strip1; gs_out[_d + 1u] = gs_strip0; gs_out[_d + 2u] = stage_out; }\n"
+        "    }\n"
+        "  }\n"
+        "  gs_strip0 = gs_strip1; gs_strip1 = stage_out; gs_strip_n++;\n"
+        "}");
+}
+void EmitEndPrimitive(EmitContext& ctx, const IR::Value& stream) {
+    (void)ctx.var_alloc.Consume(stream);
+    if (ctx.stage == Stage::Geometry) {
+        ctx.Add("gs_strip_n = 0u;");
+    }
+}
 
 // Undefined
 void EmitUndefU1(EmitContext& ctx, IR::Inst& inst) { ctx.AddU1("{}=false;", inst); }
@@ -742,8 +779,8 @@ void EmitGetSparseFromOp(EmitContext&) {}
 void EmitGetInBoundsFromOp(EmitContext&) {}
 
 std::string EmitMSL(const Profile& profile, const RuntimeInfo& runtime_info, IR::Program& program,
-                    Bindings& bindings) {
-    EmitContext ctx{program, bindings, profile, runtime_info};
+                    Bindings& bindings, bool emit_gs_capture) {
+    EmitContext ctx{program, bindings, profile, runtime_info, emit_gs_capture};
     Precolor(program);
     EmitCode(ctx, program);
 

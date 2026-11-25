@@ -481,11 +481,16 @@ bool ShaderCache::translate(const Entry &entry, Variant &variant, GpuMemory &mem
             const uint32_t stage = i - 1;
             const Shader::RuntimeInfo info = runtime_info(program, previous, regs, topology);
             Shader::Maxwell::ConvertLegacyToGeneric(program, info);
+            const bool next_is_gs = (i == kProgramVertexB && !entry.code[kProgramGeometry].empty());
             pipeline->glsl[stage] = core_.uses_msl()
-                ? Shader::Backend::MSL::EmitMSL(profile(), info, program, bindings)
+                ? Shader::Backend::MSL::EmitMSL(profile(), info, program, bindings, next_is_gs)
                 : Shader::Backend::GLSL::EmitGLSL(profile(), info, program, bindings);
             pipeline->info[stage] = program.info;
             pipeline->present[stage] = true;
+            if (i == kProgramGeometry) {
+                pipeline->gs_output_vertices = program.output_vertices;
+                pipeline->gs_output_topology = program.output_topology;
+            }
             previous = &program;
         }
     } catch (const std::exception &e) {

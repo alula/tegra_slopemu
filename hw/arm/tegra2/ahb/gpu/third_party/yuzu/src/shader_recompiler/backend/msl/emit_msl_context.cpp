@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 
+#include "shader_recompiler/backend/msl/emit_msl.h"
 #include "shader_recompiler/backend/msl/emit_msl_instructions.h"
 #include "shader_recompiler/backend/msl/msl_emit_context.h"
 #include "shader_recompiler/frontend/ir/attribute.h"
@@ -139,7 +140,28 @@ void EmitGetCbufU32x2(EmitContext& ctx, IR::Inst& inst, const IR::Value& binding
 }
 
 // Attributes
-void EmitGetAttribute(EmitContext& ctx, IR::Inst& inst, IR::Attribute attr, std::string_view) {
+void EmitGetAttribute(EmitContext& ctx, IR::Inst& inst, IR::Attribute attr, std::string_view vertex) {
+    if (ctx.stage == Stage::Geometry) {
+        const std::string v = vertex.empty() ? "0u" : std::format("uint({})", vertex);
+        const std::string idx = std::format("(gs_params.indexed?(gs_indices[gs_base+{}]+gs_params.base_vertex):(gs_base+{}))", v, v);
+        if (IR::IsGeneric(attr)) {
+            const u32 index = IR::GenericAttributeIndex(attr);
+            const u32 elem = IR::GenericAttributeElement(attr);
+            if (index < kMaxGsGenerics) {
+                ctx.AddF32("{}=gs_in[{}].attr[{}].{};", inst, idx, index, kSwizzle[elem]);
+            } else {
+                ctx.AddF32("{}=0.0f;", inst);
+            }
+            return;
+        }
+        if (attr >= IR::Attribute::PositionX && attr <= IR::Attribute::PositionW) {
+            const u32 elem = static_cast<u32>(attr) - static_cast<u32>(IR::Attribute::PositionX);
+            ctx.AddF32("{}=gs_in[{}].gl_Position.{};", inst, idx, kSwizzle[elem]);
+            return;
+        }
+        ctx.AddF32("{}=0.0f;", inst);
+        return;
+    }
     if (IR::IsGeneric(attr)) {
         const u32 index = IR::GenericAttributeIndex(attr);
         const u32 elem = IR::GenericAttributeElement(attr);
@@ -208,6 +230,21 @@ void EmitGetAttributeU32(EmitContext& ctx, IR::Inst& inst, IR::Attribute attr, s
 
 void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, std::string_view value, std::string_view) {
     if (!ctx.has_stage_out) {
+        return;
+    }
+    if (ctx.stage == Stage::Geometry) {
+        if (IR::IsGeneric(attr)) {
+            const u32 index = IR::GenericAttributeIndex(attr);
+            const u32 elem = IR::GenericAttributeElement(attr);
+            if (index < kMaxGsGenerics) {
+                ctx.Add("stage_out.attr[{}].{}={};", index, kSwizzle[elem], value);
+            }
+            return;
+        }
+        if (attr >= IR::Attribute::PositionX && attr <= IR::Attribute::PositionW) {
+            const u32 elem = static_cast<u32>(attr) - static_cast<u32>(IR::Attribute::PositionX);
+            ctx.Add("stage_out.gl_Position.{}={};", kSwizzle[elem], value);
+        }
         return;
     }
     if (IR::IsGeneric(attr)) {

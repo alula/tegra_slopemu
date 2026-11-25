@@ -114,6 +114,8 @@ public:
 
     /* Whether texture @key is cached as of @seq, so its data need not be read. */
     virtual bool has_texture(uint64_t key, uint64_t seq) const = 0;
+    /* Submit any batched host GPU work. */
+    virtual void flush() {}
     /* A graphics debugger capture is open; end it after the submission. */
     virtual bool capturing() const { return false; }
     virtual void end_capture() {}

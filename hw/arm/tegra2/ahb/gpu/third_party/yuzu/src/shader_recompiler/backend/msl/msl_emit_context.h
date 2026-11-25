@@ -38,7 +38,7 @@ struct TextureImageDefinition {
 class EmitContext {
 public:
     explicit EmitContext(IR::Program& program, Bindings& bindings, const Profile& profile_,
-                         const RuntimeInfo& runtime_info_);
+                         const RuntimeInfo& runtime_info_, bool emit_gs_capture_ = false);
 
     template <MslVarType type, typename... Args>
     void Add(const char* format_str, IR::Inst& inst, Args&&... args) {
@@ -154,6 +154,7 @@ public:
 
     u32 num_safety_loop_vars{};
     bool uses_cc_carry{};
+    bool emit_gs_capture{};
     bool has_stage_in{};
     bool has_stage_out{};
     std::array<bool, 32> generic_inputs{};

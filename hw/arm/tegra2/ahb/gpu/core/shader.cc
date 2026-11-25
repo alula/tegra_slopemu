@@ -513,6 +513,9 @@ bool ShaderCache::translate(const Entry &entry, Variant &variant, GpuMemory &mem
     core_.log_once("gpu: shader: translated pipeline %016" PRIx64, key);
     if (!dump_dir_.empty()) {
         dump(key, *pipeline);
+    } else if (const char *env = std::getenv("TEGRA_GPU_SHADER_DUMP_DIR"); env && *env) {
+        dump_dir_ = env;
+        dump(key, *pipeline);
     }
     variant.pipeline = std::move(pipeline);
     return true;

@@ -314,7 +314,13 @@ void EmitSetFragDepth(EmitContext& ctx, std::string_view value) {
 void EmitWorkgroupId(EmitContext& ctx, IR::Inst& inst) { ctx.AddU32x3("{}=gl_WorkGroupID;", inst); }
 void EmitLocalInvocationId(EmitContext& ctx, IR::Inst& inst) { ctx.AddU32x3("{}=gl_LocalInvocationID;", inst); }
 void EmitInvocationId(EmitContext& ctx, IR::Inst& inst) { ctx.AddU32("{}=0u;", inst); }
-void EmitInvocationInfo(EmitContext& ctx, IR::Inst& inst) { ctx.AddU32("{}=0u;", inst); }
+void EmitInvocationInfo(EmitContext& ctx, IR::Inst& inst) {
+    if (ctx.stage == Stage::Geometry) {
+        ctx.AddU32("{}=(gs_params.verts_per_prim<<16);", inst);
+    } else {
+        ctx.AddU32("{}=0x00ff0000u;", inst);
+    }
+}
 void EmitSampleId(EmitContext& ctx, IR::Inst& inst) { ctx.AddU32("{}=gl_SampleID;", inst); }
 void EmitIsHelperInvocation(EmitContext& ctx, IR::Inst& inst) { ctx.AddU1("{}=simd_is_helper_thread();", inst); }
 void EmitYDirection(EmitContext& ctx, IR::Inst& inst) { ctx.AddF32("{}=msl_state.y_direction;", inst); }

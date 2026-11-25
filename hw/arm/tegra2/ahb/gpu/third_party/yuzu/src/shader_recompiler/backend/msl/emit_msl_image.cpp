@@ -14,31 +14,31 @@
 namespace Shader::Backend::MSL {
 namespace {
 
-std::pair<std::string, std::string> TexAndSamp(EmitContext& ctx, const IR::Value& index,
-                                               bool is_buffer = false) {
-    const auto& list = is_buffer ? ctx.texture_buffers : ctx.textures;
-    if (index.IsImmediate()) {
-        const u32 idx = index.U32();
-        if (idx < list.size()) {
-            const u32 b = list[idx].binding;
-            return {std::format("tex{}", b), std::format("samp{}", b)};
+std::pair<std::string, std::string> TexAndSamp(EmitContext& ctx, const IR::TextureInstInfo& flags,
+                                               const IR::Value& index) {
+    const auto& list = flags.type == TextureType::Buffer ? ctx.texture_buffers : ctx.textures;
+    if (flags.descriptor_index < list.size()) {
+        const auto& def = list[flags.descriptor_index];
+        if (def.count > 1) {
+            const auto dyn = ctx.var_alloc.Consume(index);
+            return {std::format("tex{}[{}]", def.binding, dyn),
+                    std::format("samp{}[{}]", def.binding, dyn)};
         }
-        return {"tex0", "samp0"};
+        return {std::format("tex{}", def.binding), std::format("samp{}", def.binding)};
     }
-    const auto dyn = ctx.var_alloc.Consume(index);
-    return {std::format("tex0[{}]", dyn), std::format("samp0[{}]", dyn)};
+    return {"tex0", "samp0"};
 }
 
-std::string ImgName(EmitContext& ctx, const IR::Value& index, bool is_buffer = false) {
-    const auto& list = is_buffer ? ctx.image_buffers : ctx.images;
-    if (index.IsImmediate()) {
-        const u32 idx = index.U32();
-        if (idx < list.size()) {
-            return std::format("img{}", list[idx].binding);
+std::string ImgName(EmitContext& ctx, const IR::TextureInstInfo& flags, const IR::Value& index) {
+    const auto& list = flags.type == TextureType::Buffer ? ctx.image_buffers : ctx.images;
+    if (flags.descriptor_index < list.size()) {
+        const auto& def = list[flags.descriptor_index];
+        if (def.count > 1) {
+            return std::format("img{}[{}]", def.binding, ctx.var_alloc.Consume(index));
         }
-        return "img0";
+        return std::format("img{}", def.binding);
     }
-    return std::format("img0[{}]", ctx.var_alloc.Consume(index));
+    return "img0";
 }
 
 /* Split packed coord vector into (uv, array_slice) for Metal's sample/read calls. */
@@ -100,10 +100,12 @@ void EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst& inst, const IR::Valu
                                 std::string_view coords, std::string_view bias_lc,
                                 const IR::Value& offset) {
     const auto flags = inst.Flags<IR::TextureInstInfo>();
-    const auto [tex, samp] = TexAndSamp(ctx, index);
+    const auto [tex, samp] = TexAndSamp(ctx, flags, index);
     const auto args = SampleArgs(flags.type, coords);
     std::string extra;
-    if (flags.has_bias && !bias_lc.empty()) {
+    if (ctx.stage != Stage::Fragment) {
+        extra += ", level(0.0f)";
+    } else if (flags.has_bias && !bias_lc.empty()) {
         extra += std::format(", bias({})", bias_lc);
     }
     if (!offset.IsEmpty()) {
@@ -117,7 +119,7 @@ void EmitImageSampleExplicitLod(EmitContext& ctx, IR::Inst& inst, const IR::Valu
                                 std::string_view coords, std::string_view lod_lc,
                                 const IR::Value& offset) {
     const auto flags = inst.Flags<IR::TextureInstInfo>();
-    const auto [tex, samp] = TexAndSamp(ctx, index);
+    const auto [tex, samp] = TexAndSamp(ctx, flags, index);
     const auto args = SampleArgs(flags.type, coords);
     std::string extra = std::format(", level({})", lod_lc.empty() ? "0.0f" : lod_lc);
     if (!offset.IsEmpty()) {
@@ -131,16 +133,17 @@ void EmitImageSampleDrefImplicitLod(EmitContext& ctx, IR::Inst& inst, const IR::
                                     std::string_view coords, std::string_view dref,
                                     std::string_view, const IR::Value&) {
     const auto flags = inst.Flags<IR::TextureInstInfo>();
-    const auto [tex, samp] = TexAndSamp(ctx, index);
+    const auto [tex, samp] = TexAndSamp(ctx, flags, index);
     const auto args = SampleArgs(flags.type, coords);
-    ctx.AddF32("{}={}.sample_compare({}, {}, {});", inst, tex, samp, args, dref);
+    const char* lvl = ctx.stage != Stage::Fragment ? ", level(0.0f)" : "";
+    ctx.AddF32("{}={}.sample_compare({}, {}, {}{});", inst, tex, samp, args, dref, lvl);
 }
 
 void EmitImageSampleDrefExplicitLod(EmitContext& ctx, IR::Inst& inst, const IR::Value& index,
                                     std::string_view coords, std::string_view dref,
                                     std::string_view lod_lc, const IR::Value&) {
     const auto flags = inst.Flags<IR::TextureInstInfo>();
-    const auto [tex, samp] = TexAndSamp(ctx, index);
+    const auto [tex, samp] = TexAndSamp(ctx, flags, index);
     const auto args = SampleArgs(flags.type, coords);
     ctx.AddF32("{}={}.sample_compare({}, {}, {}, level({}));", inst, tex, samp, args, dref,
                lod_lc.empty() ? "0.0f" : lod_lc);
@@ -149,7 +152,7 @@ void EmitImageSampleDrefExplicitLod(EmitContext& ctx, IR::Inst& inst, const IR::
 void EmitImageGather(EmitContext& ctx, IR::Inst& inst, const IR::Value& index,
                      std::string_view coords, const IR::Value&, const IR::Value&) {
     const auto flags = inst.Flags<IR::TextureInstInfo>();
-    const auto [tex, samp] = TexAndSamp(ctx, index);
+    const auto [tex, samp] = TexAndSamp(ctx, flags, index);
     const auto args = SampleArgs(flags.type, coords);
     static constexpr const char* kComp[4] = {"component::x", "component::y", "component::z",
                                              "component::w"};
@@ -161,7 +164,7 @@ void EmitImageGatherDref(EmitContext& ctx, IR::Inst& inst, const IR::Value& inde
                          std::string_view coords, const IR::Value&, const IR::Value&,
                          std::string_view dref) {
     const auto flags = inst.Flags<IR::TextureInstInfo>();
-    const auto [tex, samp] = TexAndSamp(ctx, index);
+    const auto [tex, samp] = TexAndSamp(ctx, flags, index);
     const auto args = SampleArgs(flags.type, coords);
     ctx.AddF32x4("{}=float4({}.gather_compare({}, {}, {}));", inst, tex, samp, args, dref);
 }
@@ -170,8 +173,7 @@ void EmitImageFetch(EmitContext& ctx, IR::Inst& inst, const IR::Value& index,
                     std::string_view coords, const IR::Value&, std::string_view lod,
                     std::string_view) {
     const auto flags = inst.Flags<IR::TextureInstInfo>();
-    const bool is_buf = flags.type == TextureType::Buffer;
-    const auto [tex, _] = TexAndSamp(ctx, index, is_buf);
+    const auto [tex, _] = TexAndSamp(ctx, flags, index);
     const auto args = FetchArgs(flags.type, coords, lod);
     ctx.AddF32x4("{}=float4({}.read({}));", inst, tex, args);
     SetSparse(ctx, inst);
@@ -180,8 +182,7 @@ void EmitImageFetch(EmitContext& ctx, IR::Inst& inst, const IR::Value& index,
 void EmitImageQueryDimensions(EmitContext& ctx, IR::Inst& inst, const IR::Value& index,
                               std::string_view lod, const IR::Value&) {
     const auto flags = inst.Flags<IR::TextureInstInfo>();
-    const bool is_buf = flags.type == TextureType::Buffer;
-    const auto [tex, _] = TexAndSamp(ctx, index, is_buf);
+    const auto [tex, _] = TexAndSamp(ctx, flags, index);
     const std::string l = lod.empty() ? "0u" : std::format("uint({})", lod);
     switch (flags.type) {
     case TextureType::Color1D:
@@ -218,7 +219,7 @@ void EmitImageGradient(EmitContext& ctx, IR::Inst& inst, const IR::Value& index,
                        std::string_view coords, const IR::Value& derivatives,
                        const IR::Value&, const IR::Value&) {
     const auto flags = inst.Flags<IR::TextureInstInfo>();
-    const auto [tex, samp] = TexAndSamp(ctx, index);
+    const auto [tex, samp] = TexAndSamp(ctx, flags, index);
     const auto args = SampleArgs(flags.type, coords);
     const auto d = ctx.var_alloc.Consume(derivatives);
     if (flags.type == TextureType::Color2D || flags.type == TextureType::Color2DRect ||
@@ -233,7 +234,7 @@ void EmitImageGradient(EmitContext& ctx, IR::Inst& inst, const IR::Value& index,
 void EmitImageRead(EmitContext& ctx, IR::Inst& inst, const IR::Value& index,
                    std::string_view coords) {
     const auto flags = inst.Flags<IR::TextureInstInfo>();
-    const auto img = ImgName(ctx, index, flags.type == TextureType::Buffer);
+    const auto img = ImgName(ctx, flags, index);
     const auto args = FetchArgs(flags.type, coords, "");
     ctx.AddU32x4("{}=uint4({}.read({}));", inst, img, args);
 }
@@ -241,7 +242,7 @@ void EmitImageRead(EmitContext& ctx, IR::Inst& inst, const IR::Value& index,
 void EmitImageWrite(EmitContext& ctx, IR::Inst& inst, const IR::Value& index,
                     std::string_view coords, std::string_view color) {
     const auto flags = inst.Flags<IR::TextureInstInfo>();
-    const auto img = ImgName(ctx, index, flags.type == TextureType::Buffer);
+    const auto img = ImgName(ctx, flags, index);
     const auto args = FetchArgs(flags.type, coords, "");
     ctx.Add("{}.write(uint4({}), {});", img, color, args);
 }

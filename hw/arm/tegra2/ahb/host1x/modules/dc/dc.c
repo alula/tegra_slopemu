@@ -27,6 +27,9 @@
 
 #include "registers/dc.h"
 #include "window.h"
+#ifdef CONFIG_METAL
+#include "dc_metal.h"
+#endif
 
 #include "host1x_module.h"
 #include "host1x_syncpts.h"
@@ -63,6 +66,9 @@ typedef struct tegra_dc_state {
     int32_t rotate;
     uint32_t shown_background;
     pixman_image_t *canvas; /* windows are blended here */
+#ifdef CONFIG_METAL
+    TegraDcMetalCompositor *metal_comp;
+#endif
 
     /*
      * Color management unit (TRM 25.3.14): each component goes through
@@ -909,6 +915,67 @@ static void tegra_dc_compose(void *opaque)
         }
         order[j] = wins[i];
     }
+
+#ifdef CONFIG_METAL
+    if (!cmu_enable) {
+        bool metal_ok = true;
+        TegraDcMetalWindow mwins[ARRAY_SIZE(wins)] = { 0 };
+        int nmwins = 0;
+
+        for (int i = 0; i < ARRAY_SIZE(order); i++) {
+            display_window *w = order[i];
+            win_common_regs *r = &w->regs_shown;
+            if (!r->win_options.win_enable || !w->surface) {
+                continue;
+            }
+            pixman_image_t *img = w->surface->image;
+            pixman_format_code_t fmt = pixman_image_get_format(img);
+            if (fmt != PIXMAN_a8r8g8b8 && fmt != PIXMAN_x8r8g8b8 &&
+                fmt != PIXMAN_a8b8g8r8 && fmt != PIXMAN_x8b8g8r8) {
+                metal_ok = false;
+                break;
+            }
+            win_blend_select_t sel = r->win_blend_layer_control.color_key_select ?
+                                     r->win_blend_nomatch_select : r->win_blend_match_select;
+            mwins[nmwins++] = (TegraDcMetalWindow) {
+                .pixels = pixman_image_get_data(img),
+                .width = pixman_image_get_width(img),
+                .height = pixman_image_get_height(img),
+                .stride = pixman_image_get_stride(img),
+                .dst_x = r->win_position.h_position,
+                .dst_y = r->win_position.v_position,
+                .dst_w = MIN((int)r->win_size.h_size, pixman_image_get_width(img)),
+                .dst_h = MIN((int)r->win_size.v_size, pixman_image_get_height(img)),
+                .swap_rb = (fmt == PIXMAN_a8b8g8r8 || fmt == PIXMAN_x8b8g8r8),
+                .opaque_alpha = (fmt == PIXMAN_x8r8g8b8 || fmt == PIXMAN_x8b8g8r8),
+                .blend_bypass = r->win_blend_layer_control.blend_bypass != 0,
+                .k1 = r->win_blend_layer_control.k1,
+                .k2 = r->win_blend_layer_control.k2,
+                .src_color = sel.src_color,
+                .dst_color = sel.dst_color,
+                .src_alpha = sel.src_alpha,
+                .dst_alpha = sel.dst_alpha,
+            };
+        }
+        if (metal_ok) {
+            if (!s->metal_comp) {
+                s->metal_comp = tegra_dc_metal_new(s->console);
+            }
+            uint32_t bg_rgba = tegra_board >= TEGRAX1_BOARD ? s->shown_background : 0;
+            if (s->metal_comp &&
+                tegra_dc_metal_compose(s->metal_comp, width, height, con_width, con_height,
+                                       s->rotate, bg_rgba, mwins, nmwins)) {
+                bql_lock();
+                dpy_gfx_update(s->console, 0, 0, con_width, con_height);
+                return;
+            }
+        }
+    }
+    if (s->metal_comp) {
+        tegra_dc_metal_set_active(s->metal_comp, false);
+    }
+#endif
+
     for (int i = 0; i < ARRAY_SIZE(order); i++) {
         tegra_dc_compose_window(s->canvas, order[i]);
     }

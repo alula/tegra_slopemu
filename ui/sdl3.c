@@ -21,12 +21,18 @@
 
 #include "sdl3-gui.h"
 
+#ifdef CONFIG_METAL
+extern void *tegra_dc_metal_get_pixelbuffer(void *console_key, int *out_w, int *out_h)
+    __attribute__((weak));
+#endif
+
 #define SDL3_REFRESH_INTERVAL 16
 
 typedef struct Sdl3Console {
     DisplayChangeListener dcl;
     DisplaySurface *surface;
     SDL_Texture *texture;
+    void *metal_pb;
     QKbdState *kbd;
     char *label;
 } Sdl3Console;
@@ -48,12 +54,75 @@ static Sdl3Console *sdl3_active_console(void)
     return &sdl3_consoles[sdl3_active];
 }
 
+static SDL_PixelFormat sdl3_pixel_format(pixman_format_code_t format);
+
+static bool sdl3_bind_metal_texture(Sdl3Console *scon)
+{
+#ifdef CONFIG_METAL
+    if (tegra_dc_metal_get_pixelbuffer) {
+        int mw = 0, mh = 0;
+        void *pb = tegra_dc_metal_get_pixelbuffer(scon->dcl.con, &mw, &mh);
+        if (pb && mw > 0 && mh > 0) {
+            if (scon->metal_pb == pb && scon->texture) {
+                return true;
+            }
+            if (scon->texture) {
+                SDL_DestroyTexture(scon->texture);
+                scon->texture = NULL;
+            }
+            SDL_PropertiesID props = SDL_CreateProperties();
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER,
+                                  SDL_PIXELFORMAT_ARGB8888);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER,
+                                  SDL_TEXTUREACCESS_STATIC);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, mw);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, mh);
+            SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER, pb);
+            scon->texture = SDL_CreateTextureWithProperties(sdl3_renderer, props);
+            SDL_DestroyProperties(props);
+            if (scon->texture) {
+                int idx = scon - sdl3_consoles;
+                SDL_SetTextureBlendMode(scon->texture, SDL_BLENDMODE_NONE);
+                scon->metal_pb = pb;
+                sdl3_gui_consoles[idx].texture = scon->texture;
+                sdl3_gui_consoles[idx].width = mw;
+                sdl3_gui_consoles[idx].height = mh;
+                return true;
+            }
+        }
+    }
+#endif
+    if (scon->metal_pb) {
+        /* Switching back from Metal pixelbuffer to CPU DisplaySurface. */
+        scon->metal_pb = NULL;
+        if (scon->texture) {
+            SDL_DestroyTexture(scon->texture);
+            scon->texture = NULL;
+        }
+        if (scon->surface) {
+            int idx = scon - sdl3_consoles;
+            scon->texture = SDL_CreateTexture(sdl3_renderer,
+                                              sdl3_pixel_format(surface_format(scon->surface)),
+                                              SDL_TEXTUREACCESS_STREAMING,
+                                              surface_width(scon->surface),
+                                              surface_height(scon->surface));
+            sdl3_gui_consoles[idx].texture = scon->texture;
+            sdl3_gui_consoles[idx].width = surface_width(scon->surface);
+            sdl3_gui_consoles[idx].height = surface_height(scon->surface);
+        }
+    }
+    return false;
+}
+
 static void sdl3_update(DisplayChangeListener *dcl, int x, int y, int w, int h)
 {
     Sdl3Console *scon = container_of(dcl, Sdl3Console, dcl);
     DisplaySurface *surf = scon->surface;
     SDL_Rect rect = { x, y, w, h };
 
+    if (sdl3_bind_metal_texture(scon)) {
+        return;
+    }
     if (!scon->texture) {
         return;
     }
@@ -117,6 +186,7 @@ static void sdl3_switch(DisplayChangeListener *dcl, DisplaySurface *surface)
     int i = scon - sdl3_consoles;
 
     scon->surface = surface;
+    scon->metal_pb = NULL;
     if (scon->texture) {
         SDL_DestroyTexture(scon->texture);
         scon->texture = NULL;
@@ -128,18 +198,20 @@ static void sdl3_switch(DisplayChangeListener *dcl, DisplaySurface *surface)
         return;
     }
 
-    scon->texture = SDL_CreateTexture(sdl3_renderer,
-                                      sdl3_pixel_format(surface_format(surface)),
-                                      SDL_TEXTUREACCESS_STREAMING,
-                                      surface_width(surface), surface_height(surface));
-    if (!scon->texture) {
-        error_report("sdl3: cannot create a %dx%d texture: %s",
-                     surface_width(surface), surface_height(surface), SDL_GetError());
-        return;
+    if (!sdl3_bind_metal_texture(scon)) {
+        scon->texture = SDL_CreateTexture(sdl3_renderer,
+                                          sdl3_pixel_format(surface_format(surface)),
+                                          SDL_TEXTUREACCESS_STREAMING,
+                                          surface_width(surface), surface_height(surface));
+        if (!scon->texture) {
+            error_report("sdl3: cannot create a %dx%d texture: %s",
+                         surface_width(surface), surface_height(surface), SDL_GetError());
+            return;
+        }
+        sdl3_gui_consoles[i].texture = scon->texture;
+        sdl3_gui_consoles[i].width = surface_width(surface);
+        sdl3_gui_consoles[i].height = surface_height(surface);
     }
-    sdl3_gui_consoles[i].texture = scon->texture;
-    sdl3_gui_consoles[i].width = surface_width(surface);
-    sdl3_gui_consoles[i].height = surface_height(surface);
     /* Text stays sharp when scaled with nearest filtering. */
     sdl3_gui_consoles[i].smooth = qemu_console_is_graphic(dcl->con);
     sdl3_update(dcl, 0, 0, surface_width(surface), surface_height(surface));

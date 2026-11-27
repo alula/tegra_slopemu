@@ -627,6 +627,8 @@ static void* tegra_init_pmic(I2CBus *bus, uint8_t addr, uint32_t version)
 }*/
 
 /* Tegra GPIO numbers are port * 8 + pin, with port A = 0. */
+#define TEGRA_GPIO_PS7 (18 * 8 + 7) /* fan tachometer in */
+#define TEGRA_GPIO_PV4 (21 * 8 + 4) /* fan power mode */
 #define TEGRA_GPIO_PE6 (4 * 8 + 6)
 #define TEGRA_GPIO_PH6 (7 * 8 + 6)
 #define TEGRA_GPIO_PK4 (10 * 8 + 4)
@@ -1117,8 +1119,13 @@ static void __tegrax1_init(MachineState *machine)
     /* IOBIST */
     tegra_iobist_dev = tegra_init_dummyio(TEGRA_IOBIST_BASE, TEGRA_IOBIST_SIZE, "tegra.iobist", false);
 
-    /* PWM */
-    tegra_pwm_dev = tegra_init_dummyio(TEGRA_PWFM_BASE, TEGRA_PWFM_SIZE, "tegra.pwm", true);
+    /* PWM (CSR_1 drives the fan tachometer on GPIO S pin 7) */
+    tegra_pwm_dev = qdev_new("tegra.pwm");
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(tegra_pwm_dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(tegra_pwm_dev), 0, TEGRA_PWFM_BASE);
+    qdev_connect_gpio_out_named(tegra_pwm_dev, "tach", 0,
+                                qdev_get_gpio_in(tegra_gpios_dev,
+                                                 TEGRA_GPIO_PS7));
 
     /* MIPI_CAL */
     tegra_mipical_dev = tegra_init_obj_simple(TEGRA_MIPI_CAL_BASE, NULL, "tegra.mipical", true);

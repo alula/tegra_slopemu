@@ -58,6 +58,7 @@ arm_ss.add(files(
   'apb/spi/spi.c',
   'apb/ape/ape.c',
   'apb/hda/hda.c',
+  'apb/pwm/pwm.c',
 
   'cpu/arm_op.c',
   'cpu/cop_mmu.c',

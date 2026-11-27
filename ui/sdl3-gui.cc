@@ -82,6 +82,7 @@ void menu_bar(const Sdl3GuiState *state, Sdl3GuiActions *actions)
         ImGui::EndMenu();
     }
     sdl3_switch_menu();
+    sdl3_hardware_menu();
     ImGui::EndMainMenuBar();
 }
 

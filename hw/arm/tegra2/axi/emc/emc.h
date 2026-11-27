@@ -765,6 +765,18 @@ typedef union fbio_cfg6_u {
     uint32_t reg32;
 } fbio_cfg6_t;
 
+#define FBIO_CFG7_OFFSET 0x584
+#define FBIO_CFG7_RESET  0x00000006
+typedef union fbio_cfg7_u {
+    struct {
+        unsigned int undefined_bit_0:1;
+        unsigned int ch_enable:2;
+        unsigned int undefined_bits_3_31:29;
+    };
+
+    uint32_t reg32;
+} fbio_cfg7_t;
+
 #define DQS_TRIMMER_RD0_OFFSET 0x120
 #define DQS_TRIMMER_RD0_RESET  0x00000000
 typedef union dqs_trimmer_rd0_u {

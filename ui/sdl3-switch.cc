@@ -238,6 +238,46 @@ void sdl3_switch_menu(void)
     }
 }
 
+/*
+ * Emulated DRAM identity for the EMC MRR command set. Selecting a module
+ * re-straps the topology (ranks/channels) and all mode registers at once;
+ * the weak symbols resolve only on machines with a tegra EMC.
+ */
+extern "C" {
+extern void tegra_emc_set_dram_type(int idx) __attribute__((weak));
+extern int tegra_emc_get_dram_type(void) __attribute__((weak));
+extern int tegra_emc_dram_count(void) __attribute__((weak));
+extern const char *tegra_emc_dram_label(int idx) __attribute__((weak));
+} // extern "C"
+
+void sdl3_hardware_menu(void)
+{
+    if (!is_switch() || !tegra_emc_dram_count) {
+        return;
+    }
+    if (ImGui::BeginMenu("Hardware")) {
+        if (ImGui::BeginMenu("DRAM")) {
+            int n = tegra_emc_dram_count();
+            int cur = tegra_emc_get_dram_type ? tegra_emc_get_dram_type() : -1;
+            for (int i = 0; i < n; i++) {
+                const char *label = tegra_emc_dram_label
+                                        ? tegra_emc_dram_label(i)
+                                        : nullptr;
+                if (!label) {
+                    continue;
+                }
+                if (ImGui::MenuItem(label, nullptr, i == cur)) {
+                    if (tegra_emc_set_dram_type) {
+                        tegra_emc_set_dram_type(i);
+                    }
+                }
+            }
+            ImGui::EndMenu();
+        }
+        ImGui::EndMenu();
+    }
+}
+
 void sdl3_switch_windows(void)
 {
     if (!is_switch()) {

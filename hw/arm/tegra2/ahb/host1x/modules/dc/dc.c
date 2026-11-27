@@ -27,6 +27,8 @@
 
 #include "registers/dc.h"
 #include "window.h"
+#include "dc_rotate.h"
+#include "qemu/atomic.h"
 #ifdef CONFIG_METAL
 #include "dc_metal.h"
 #endif

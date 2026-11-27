@@ -19,6 +19,7 @@
 
 #include "tegra_common.h"
 
+#include "qapi/error.h"
 #include "hw/sysbus.h"
 
 #include "emc.h"
@@ -95,6 +96,7 @@ typedef struct tegra_emc_state {
     DEFINE_REG32(fbio_quse_dly);
     DEFINE_REG32(fbio_quse_dly_msb);
     DEFINE_REG32(fbio_cfg6);
+    DEFINE_REG32(fbio_cfg7);
     DEFINE_REG32(dqs_trimmer_rd0);
     DEFINE_REG32(dqs_trimmer_rd1);
     DEFINE_REG32(dqs_trimmer_rd2);
@@ -190,11 +192,13 @@ typedef struct tegra_emc_state {
     DEFINE_REG32(cfg_clktrim_1);
     DEFINE_REG32(cfg_clktrim_2);
     uint32_t regs[0xED4>>2];
+    uint32_t dram_type;
+    char *dram_id; /* -global "dram" value, consumed at realize */
 } tegra_emc;
 
 static const VMStateDescription vmstate_tegra_emc = {
     .name = "tegra.emc",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .fields = (VMStateField[]) {
         VMSTATE_UINT32(intstatus.reg32, tegra_emc),
@@ -352,9 +356,144 @@ static const VMStateDescription vmstate_tegra_emc = {
         VMSTATE_UINT32(cfg_clktrim_1.reg32, tegra_emc),
         VMSTATE_UINT32(cfg_clktrim_2.reg32, tegra_emc),
         VMSTATE_UINT32_ARRAY(regs, tegra_emc, 0xED4>>2),
+        VMSTATE_UINT32_V(fbio_cfg7.reg32, tegra_emc, 2),
+        VMSTATE_UINT32_V(dram_type, tegra_emc, 2),
         VMSTATE_END_OF_LIST()
     }
 };
+
+typedef struct emc_dram_module {
+    const char *id;    /* -global "dram" value */
+    const char *label; /* Hardware > DRAM menu entry */
+    uint8_t mfg;       /* MR5 */
+    uint8_t rev1;      /* MR6 */
+    uint8_t rev2;      /* MR7 */
+    uint8_t density;   /* MR8 bits 5:2 (2=4Gb 3=6Gb 4=8Gb 5=12Gb 6=16Gb) */
+    uint8_t ranks;
+    uint8_t channels;
+} emc_dram_module;
+
+static const emc_dram_module emc_dram_modules[] = {
+    /* Erista: 2 ranks x 2 dies x 512MB per channel (MR8 nibble 2) */
+    { "samsung-hbmgch", "Samsung HB-MGCH 2x2GB (Erista)", 1,   0x05, 0x00, 2, 2, 2 },
+    { "hynix-nle",      "SK Hynix NLE 2x2GB (Erista)",    6,   0x04, 0x00, 2, 2, 2 },
+    { "micron-wtc",     "Micron WT:C 2x2GB (Erista)",     255, 0x02, 0x00, 2, 2, 2 },
+    /* Mariko: 2 dies x 1GB per chip (MR8 nibble 4), 2 chips = 4GB */
+    { "samsung-ammgcj", "Samsung AM-MGCJ 2x2GB (Mariko)", 1,   0x06, 0x10, 4, 1, 2 },
+    { "samsung-aamgcl", "Samsung AA-MGCL 2x2GB (Mariko)", 1,   0x07, 0x00, 4, 1, 2 },
+    { "samsung-abmgcl", "Samsung AB-MGCL 2x2GB (Mariko)", 1,   0x08, 0x00, 4, 1, 2 },
+    { "micron-wte",     "Micron WT:E 2x2GB (Mariko)",     255, 0x04, 0x10, 4, 1, 2 },
+    { "micron-wtf",     "Micron WT:F 2x2GB (Mariko)",     255, 0x05, 0x00, 4, 1, 2 },
+    { "micron-wtb",     "Micron WT:B 2x2GB (Mariko)",     255, 0x07, 0x00, 4, 1, 2 },
+    { "micron-wtb-8gb", "Micron WT:B 2x4GB (Mariko)",     255, 0x07, 0x00, 4, 2, 2 },
+    { "hynix-nme",      "SK Hynix NME 2x2GB (Mariko)",    6,   0x04, 0x00, 4, 1, 2 },
+    { "hynix-nee",      "SK Hynix NEE 2x2GB (Mariko)",    6,   0x06, 0x00, 4, 1, 2 },
+    { "hynix-nee-8gb",  "SK Hynix NEE 2x4GB (Mariko)",    6,   0x06, 0x00, 4, 2, 2 },
+    { "hynix-x267",     "SK Hynix x267 2x2GB (Mariko)",   6,   0x08, 0x00, 4, 1, 2 },
+};
+#define EMC_DRAM_DEFAULT 0
+
+static const emc_dram_module *emc_dram_get(unsigned idx)
+{
+    if (idx >= ARRAY_SIZE(emc_dram_modules)) {
+        idx = EMC_DRAM_DEFAULT;
+    }
+    return &emc_dram_modules[idx];
+}
+
+static int emc_dram_find(const char *id)
+{
+    unsigned i;
+
+    if (!id) {
+        return -1;
+    }
+    for (i = 0; i < ARRAY_SIZE(emc_dram_modules); i++) {
+        if (!strcmp(id, emc_dram_modules[i].id)) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static uint8_t emc_dram_mr_byte(const emc_dram_module *m, unsigned rank,
+                                unsigned mrx)
+{
+    if (rank > 0 && m->ranks < 2) {
+        return 0xFF;
+    }
+    switch (mrx) {
+    case 0:
+    case 4:
+        return 0x00;
+    case 5:
+        return m->mfg;
+    case 6:
+        return m->rev1;
+    case 7:
+        return m->rev2;
+    case 8:
+        return (uint8_t)(m->density << 2);
+    default:
+        return 0x00;
+    }
+}
+
+static void emc_dram_apply_topology(tegra_emc *s, const emc_dram_module *m)
+{
+    s->adr_cfg.reg32 = (s->adr_cfg.reg32 & ~1u) | (m->ranks > 1 ? 1u : 0u);
+    s->fbio_cfg7.reg32 = (s->fbio_cfg7.reg32 & ~0x6u) |
+                         (m->channels > 1 ? 0x6u : 0x2u);
+}
+
+void tegra_emc_set_dram_type(int idx)
+{
+    const emc_dram_module *m;
+    tegra_emc *s;
+
+    if (idx < 0 || idx >= (int)ARRAY_SIZE(emc_dram_modules)) {
+        return;
+    }
+    m = &emc_dram_modules[idx];
+    s = (tegra_emc *)tegra_emc_dev;
+    if (s) {
+        s->dram_type = (uint32_t)idx;
+        emc_dram_apply_topology(s, m);
+    }
+    s = (tegra_emc *)tegra_emc0_dev;
+    if (s) {
+        s->dram_type = (uint32_t)idx;
+        emc_dram_apply_topology(s, m);
+    }
+    s = (tegra_emc *)tegra_emc1_dev;
+    if (s) {
+        s->dram_type = (uint32_t)idx;
+        emc_dram_apply_topology(s, m);
+    }
+}
+
+int tegra_emc_get_dram_type(void)
+{
+    tegra_emc *s = (tegra_emc *)tegra_emc_dev;
+
+    if (!s || s->dram_type >= ARRAY_SIZE(emc_dram_modules)) {
+        return EMC_DRAM_DEFAULT;
+    }
+    return (int)s->dram_type;
+}
+
+int tegra_emc_dram_count(void)
+{
+    return ARRAY_SIZE(emc_dram_modules);
+}
+
+const char *tegra_emc_dram_label(int idx)
+{
+    if (idx < 0 || idx >= (int)ARRAY_SIZE(emc_dram_modules)) {
+        return NULL;
+    }
+    return emc_dram_modules[idx].label;
+}
 
 static uint64_t tegra_emc_priv_read(void *opaque, hwaddr offset,
                                     unsigned size)
@@ -521,7 +660,17 @@ static uint64_t tegra_emc_priv_read(void *opaque, hwaddr offset,
         ret = s->mrw.reg32;
         break;
     case MRR_OFFSET:
-        ret = s->mrr.reg32;
+        if (tegra_emc_dev && (void *)s != tegra_emc_dev) {
+            tegra_emc *main = tegra_emc_dev;
+            uint32_t cmd = main->mrr.reg32;
+            unsigned rank = (((cmd >> 30) & 3) == 1) ? 1 : 0;
+            unsigned mrx = (cmd >> 16) & 0xFF;
+            uint8_t b = emc_dram_mr_byte(emc_dram_get(main->dram_type),
+                                         rank, mrx);
+            ret = b | ((uint32_t)b << 8);
+        } else {
+            ret = s->mrr.reg32;
+        }
         if (tegra_board >= TEGRAX1_BOARD) {
             s->emc_status.reg32 &= ~0x100000; // MRR_DIVLD
             s->emc_status.reg32 |= 0xF << 16; // MRR_FIFO_SPACE
@@ -553,6 +702,9 @@ static uint64_t tegra_emc_priv_read(void *opaque, hwaddr offset,
         break;
     case FBIO_CFG6_OFFSET:
         ret = s->fbio_cfg6.reg32;
+        break;
+    case FBIO_CFG7_OFFSET:
+        ret = s->fbio_cfg7.reg32;
         break;
     case DQS_TRIMMER_RD0_OFFSET:
         ret = s->dqs_trimmer_rd0.reg32;
@@ -1129,6 +1281,10 @@ static void tegra_emc_priv_write(void *opaque, hwaddr offset,
         TRACE_WRITE(s->iomem.addr, offset, s->fbio_cfg6.reg32, value);
         s->fbio_cfg6.reg32 = value;
         break;
+    case FBIO_CFG7_OFFSET:
+        TRACE_WRITE(s->iomem.addr, offset, s->fbio_cfg7.reg32, value);
+        s->fbio_cfg7.reg32 = value;
+        break;
     case LL_ARB_CONFIG_OFFSET:
         TRACE_WRITE(s->iomem.addr, offset, s->ll_arb_config.reg32, value);
         s->ll_arb_config.reg32 = value;
@@ -1450,6 +1606,7 @@ static void tegra_emc_priv_reset(DeviceState *dev)
     s->fbio_quse_dly.reg32 = FBIO_QUSE_DLY_RESET;
     s->fbio_quse_dly_msb.reg32 = FBIO_QUSE_DLY_MSB_RESET;
     s->fbio_cfg6.reg32 = FBIO_CFG6_RESET;
+    s->fbio_cfg7.reg32 = FBIO_CFG7_RESET;
     s->dqs_trimmer_rd0.reg32 = DQS_TRIMMER_RD0_RESET;
     s->dqs_trimmer_rd1.reg32 = DQS_TRIMMER_RD1_RESET;
     s->dqs_trimmer_rd2.reg32 = DQS_TRIMMER_RD2_RESET;
@@ -1547,6 +1704,8 @@ static void tegra_emc_priv_reset(DeviceState *dev)
 
     s->emc_status.no_outstanding_transactions = 1;
 
+    emc_dram_apply_topology(s, emc_dram_get(s->dram_type));
+
     memset(s->regs, 0, sizeof(s->regs));
 }
 
@@ -1559,16 +1718,38 @@ static const MemoryRegionOps tegra_emc_mem_ops = {
 static void tegra_emc_priv_realize(DeviceState *dev, Error **errp)
 {
     tegra_emc *s = TEGRA_EMC(dev);
+    int idx = EMC_DRAM_DEFAULT;
+
+    if (s->dram_id && s->dram_id[0]) {
+        idx = emc_dram_find(s->dram_id);
+        if (idx < 0) {
+            error_setg(errp, "unknown DRAM type '%s' (expected one of: "
+                       "samsung-hbmgch, hynix-nle, micron-wtc, "
+                       "samsung-ammgcj, samsung-aamgcl, samsung-abmgcl, "
+                       "micron-wte, micron-wtf, micron-wtb, micron-wtb-8gb, "
+                       "hynix-nme, hynix-nee, hynix-nee-8gb, hynix-x267)",
+                       s->dram_id);
+            return;
+        }
+    }
+    s->dram_type = (uint32_t)idx;
+    emc_dram_apply_topology(s, &emc_dram_modules[idx]);
 
     memory_region_init_io(&s->iomem, OBJECT(dev), &tegra_emc_mem_ops, s,
                           "tegra.emc", TEGRA_EMC_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
 }
 
+static Property tegra_emc_properties[] = {
+    DEFINE_PROP_STRING("dram", tegra_emc, dram_id),
+    DEFINE_PROP_END_OF_LIST(),
+};
+
 static void tegra_emc_class_init(ObjectClass *klass, void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
+    device_class_set_props(dc, tegra_emc_properties);
     dc->realize = tegra_emc_priv_realize;
     dc->vmsd = &vmstate_tegra_emc;
     dc->reset = tegra_emc_priv_reset;

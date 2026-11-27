@@ -20,6 +20,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(BM92T36State, BM92T36)
 
 #define BM92T36_NUM_REGS     0x100
 #define BM92T36_ALERT_STATUS 0x02
+#define BM92T36_FW_TYPE      0x4B
+#define BM92T36_MAN_ID       0x4D
 #define BM92T36_DEV_ID       0x4E
 
 struct BM92T36State {
@@ -85,7 +87,10 @@ static void bm92t36_reset(DeviceState *dev)
 
     s->addr = -1;
     memset(s->regs, 0, sizeof(s->regs));
-    s->regs[BM92T36_DEV_ID] = cpu_to_le16(0x0001);
+    /* FW_TYPE nibbles 0x3/0x6 (v0x36) MAN_ID 0x4B5 (ROHM) DEV_ID 0x3B0. */
+    s->regs[BM92T36_FW_TYPE] = cpu_to_le16(0x0603);
+    s->regs[BM92T36_MAN_ID] = cpu_to_le16(0x04B5);
+    s->regs[BM92T36_DEV_ID] = cpu_to_le16(0x03B0);
     bm92t36_set_alert(s, true);
 }
 

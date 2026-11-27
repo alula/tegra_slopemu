@@ -51,6 +51,9 @@ typedef struct tegra_fuse_state {
     uint32_t fuse_cache_x1B8[0x10>>2];
     uint32_t fuse_cache_x1E8[0x18>>2];
     uint32_t fuse_cache_x200[0x200>>2];
+    uint32_t kfuse_keys[KFUSE_NUM_WORDS];
+    uint32_t kfuse_idx;
+    bool kfuse_autoinc;
     DEFINE_REG32(fuse_fusectrl);
     DEFINE_REG32(fuse_fuseaddr);
     DEFINE_REG32(fuse_fuserdata);
@@ -155,7 +158,7 @@ typedef struct tegra_fuse_state {
 
 static const VMStateDescription vmstate_tegra_fuse = {
     .name = "tegra.fuse",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .fields = (VMStateField[]) {
         VMSTATE_UINT32(fuse_array_size, tegra_fuse),
@@ -266,6 +269,9 @@ static const VMStateDescription vmstate_tegra_fuse = {
         VMSTATE_UINT32(fuse_spare_bit_59.reg32, tegra_fuse),
         VMSTATE_UINT32(fuse_spare_bit_60.reg32, tegra_fuse),
         VMSTATE_UINT32(fuse_spare_bit_61.reg32, tegra_fuse),*/
+        VMSTATE_UINT32_ARRAY(kfuse_keys, tegra_fuse, KFUSE_NUM_WORDS),
+        VMSTATE_UINT32(kfuse_idx, tegra_fuse),
+        VMSTATE_BOOL(kfuse_autoinc, tegra_fuse),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -602,7 +608,16 @@ static MemTxResult tegra_fuse_priv_read(void *opaque, hwaddr offset, uint64_t *p
         ret = s->fuse_spare_bit_61.reg32;
         break;*/
     case TEGRA_FUSE_SIZE + KFUSE_STATE_OFFSET:
-        ret = 0x3<<16; // STATE_DONE = DONE, STATE_CRCPASS = PASS
+        ret = 0x3 << 16; // STATE_DONE = DONE, STATE_CRCPASS = PASS
+        break;
+    case TEGRA_FUSE_SIZE + KFUSE_KEYADDR_OFFSET:
+        ret = s->kfuse_autoinc ? BIT(16) : 0; // KEYADDR_AUTOINC status
+        break;
+    case TEGRA_FUSE_SIZE + KFUSE_KEYS_OFFSET:
+        ret = s->kfuse_keys[s->kfuse_idx];
+        if (s->kfuse_autoinc)
+            s->kfuse_idx = (s->kfuse_idx + 1) % KFUSE_NUM_WORDS;
+        break;
     default:
         break;
     }
@@ -1035,6 +1050,11 @@ static MemTxResult tegra_fuse_priv_write(void *opaque, hwaddr offset,
         TRACE_WRITE(s->iomem.addr, offset, s->fuse_spare_bit_61.reg32, value & FUSE_SPARE_BIT_61_WRMASK);
         WR_MASKED(s->fuse_spare_bit_61.reg32, value, FUSE_SPARE_BIT_61);
         break;*/
+    case TEGRA_FUSE_SIZE + KFUSE_KEYADDR_OFFSET:
+        TRACE_WRITE(s->iomem.addr, offset, 0, value);
+        s->kfuse_autoinc = (value & BIT(16)) != 0;
+        s->kfuse_idx = 0;
+        break;
     default:
         TRACE_WRITE(s->iomem.addr, offset, 0, value);
         break;
@@ -1204,6 +1224,25 @@ void tegra_fuse_reset(DeviceState *dev, ShutdownCause cause)
             }
         }
     }
+
+    /* Load KFUSE HW secrets */
+    memset(s->kfuse_keys, 0, sizeof(s->kfuse_keys));
+    s->kfuse_idx = 0;
+    s->kfuse_autoinc = false;
+
+    data = NULL;
+    datalen = 0;
+    err = NULL;
+    if (qcrypto_secret_lookup("tegra.kfuse.keys", &data, &datalen, &err) == 0) {
+        if (datalen > sizeof(s->kfuse_keys)) {
+            error_setg(&err, "tegra.fuse: Invalid datalen for secret tegra.kfuse.keys (datalen=0x%zx expected <=0x%zx)", datalen, sizeof(s->kfuse_keys));
+        }
+        else {
+            memcpy(s->kfuse_keys, data, datalen);
+        }
+        g_free(data);
+    }
+    if (err) error_report_err(err);
 }
 
 static const MemoryRegionOps tegra_fuse_mem_ops = {

@@ -1134,7 +1134,11 @@ typedef union fuse_spare_bit_61_u {
 
 #define FUSE_ECO_RESERVE_0_OFFSET 0x2F8
 
-#define KFUSE_STATE_OFFSET 0x80
+#define KFUSE_STATE_OFFSET   0x80
+#define KFUSE_KEYADDR_OFFSET 0x88
+#define KFUSE_KEYS_OFFSET    0x8C
+
+#define KFUSE_NUM_WORDS 144
 
 void tegra_fuse_reset(DeviceState *dev, ShutdownCause cause);
 

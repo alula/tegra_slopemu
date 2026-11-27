@@ -1122,7 +1122,6 @@ static void __tegrax1_init(MachineState *machine)
     /* PWM (CSR_1 drives the fan tachometer on GPIO S pin 7) */
     tegra_pwm_dev = qdev_new("tegra.pwm");
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tegra_pwm_dev), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(tegra_pwm_dev), 0, TEGRA_PWFM_BASE);
     qdev_connect_gpio_out_named(tegra_pwm_dev, "tach", 0,
                                 qdev_get_gpio_in(tegra_gpios_dev,
                                                  TEGRA_GPIO_PS7));
@@ -1591,8 +1590,8 @@ static void __tegrax1_init(MachineState *machine)
 
         qdev_connect_gpio_out(DEVICE(tegra_apb_misc_dev), i,
                               qdev_get_gpio_in_named(DEVICE(tmpdev),
-                                                     "cfg_nonsec",
-                                                     i));
+                                                     "cfg_sec_resp",
+                                                     0));
 
         for (int port = 0; port < TZ_NUM_PORTS; port++) {
             const PPCPortInfo *pinfo = &ppcinfo_table[i].ports[port];

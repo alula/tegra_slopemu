@@ -220,8 +220,9 @@ static void tz_ppc_reset(DeviceState *dev)
 
     trace_tz_ppc_reset();
     s->cfg_sec_resp = false;
-    memset(s->cfg_nonsec, 0, sizeof(s->cfg_nonsec));
-    memset(s->cfg_ap, 0, sizeof(s->cfg_ap));
+
+    memset(s->cfg_nonsec, 1, sizeof(s->cfg_nonsec));
+    memset(s->cfg_ap, 1, sizeof(s->cfg_ap));
 }
 
 static void tz_ppc_init(Object *obj)

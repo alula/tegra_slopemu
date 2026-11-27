@@ -142,6 +142,18 @@ static void max77xpmic_realize(DeviceState *dev, Error **errp)
 
     s->regs[0x5C] = s->version; // REG_CID4
 
+    switch (I2C_SLAVE(dev)->address) {
+        case 0x1B: /* MAX77621 CPU */
+        case 0x1C: /* MAX77621 GPU */
+            s->regs[0x04] = 0x12; // CHIPID1. If its not V18 then it's incorrect
+            break;
+        case 0x3C:
+            s->regs[0x5B] = 0x0B; // CID3
+            break;
+        default:
+            break;
+    }
+
     s->en0_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, max77xpmic_en0_held, s);
     qdev_init_gpio_in_named(dev, max77xpmic_set_en0, "en0", 1);
     qdev_init_gpio_out_named(dev, &s->irq, "irq", 1);

@@ -53,6 +53,24 @@ void menu_bar(const Sdl3GuiState *state, Sdl3GuiActions *actions)
         ImGui::MenuItem("Console tabs", nullptr, &show_tabs);
         ImGui::MenuItem("Status bar", nullptr, &show_status);
         ImGui::MenuItem("QOM explorer", nullptr, &show_qom);
+        if (state->has_rotate && ImGui::BeginMenu("Rotate")) {
+            if (ImGui::MenuItem("Auto", nullptr, state->rotate_auto)) {
+                actions->set_rotate = -1;
+            }
+            ImGui::Separator();
+            static const int rotate_values[] = { 0, 90, 180, 270 };
+            static const char *rotate_labels[] = {
+                "0 deg", "90 deg", "180 deg", "270 deg",
+            };
+            for (int i = 0; i < 4; i++) {
+                if (ImGui::MenuItem(rotate_labels[i], nullptr,
+                                    !state->rotate_auto &&
+                                    state->rotate == rotate_values[i])) {
+                    actions->set_rotate = rotate_values[i];
+                }
+            }
+            ImGui::EndMenu();
+        }
         ImGui::Separator();
         for (int i = 0; i < state->num_consoles; i++) {
             ImGui::PushID(i);
@@ -250,6 +268,7 @@ void sdl3_gui_frame(const Sdl3GuiState *state, Sdl3GuiActions *actions)
 {
     *actions = {};
     actions->select_console = -1;
+    actions->set_rotate = -2;
 
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();

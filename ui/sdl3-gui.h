@@ -28,11 +28,15 @@ typedef struct Sdl3GuiState {
     int active;
     bool running;
     bool fullscreen;
+    int rotate; /* effective view rotation, valid if has_rotate */
+    bool has_rotate;
+    bool rotate_auto; /* the rotation follows the guest */
 } Sdl3GuiState;
 
 /* What the user asked for during a frame. */
 typedef struct Sdl3GuiActions {
     int select_console; /* -1 if unchanged */
+    int set_rotate; /* -2 if unchanged, -1 for Auto, else 0/90/180/270 */
     bool toggle_pause;
     bool reset;
     bool quit;

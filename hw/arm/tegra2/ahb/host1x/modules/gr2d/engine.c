@@ -25,6 +25,7 @@
 #include "hw/sysbus.h"
 
 #include "../dc/registers/dc.h"
+#include "../dc/dc_rotate.h"
 #include "gr2d.h"
 
 #include "tegra_trace.h"
@@ -254,6 +255,11 @@ static void __process_2d(gr2d_ctx *ctx)
             dma_memory_unmap(&address_space_memory, src_ptr,
                              ALIGN(ctx->g2sb_g2srcba.reg32, 8),
                              DMA_DIRECTION_TO_DEVICE, dma_src_sz);
+
+            tegra_dc_note_2d_compose(ALIGN(ctx->g2sb_g2dstba.reg32, 8),
+                (ctx->g2sb_g2controlmain.xdir ? TEGRA_XF_FLIP_X : 0) |
+                (ctx->g2sb_g2controlmain.ydir ? TEGRA_XF_FLIP_Y : 0) |
+                (ctx->transpose ? TEGRA_XF_TRANSPOSE : 0));
         }
         break;
     default:

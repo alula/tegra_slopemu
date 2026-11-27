@@ -66,6 +66,7 @@ void reset_window(display_window *win);
 uint32_t read_window(display_window *win, uint32_t offset, int st);
 void write_window(display_window *win, uint32_t offset, uint32_t value, int st);
 void latch_window_assembly(display_window *win);
+uint64_t display_window_base_addr(const display_window *win);
 /* Copy the window's pixels from guest memory; false if they are unchanged. */
 bool refresh_window(display_window *win);
 

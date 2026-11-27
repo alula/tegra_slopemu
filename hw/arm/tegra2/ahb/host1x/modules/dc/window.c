@@ -250,6 +250,14 @@ typedef struct WindowSource {
     uint64_t begin, size; /* the bytes read, from @addr */
 } WindowSource;
 
+uint64_t display_window_base_addr(const display_window *win)
+{
+    const win_common_regs *r = &win->regs_shown;
+
+    return ((uint64_t)r->winbuf_start_addr_hi.start_addr_hi << 32) |
+           r->winbuf_start_addr.reg32;
+}
+
 static WindowSource window_source(display_window *win, uint32_t width, uint32_t height,
                                   uint32_t bpp)
 {

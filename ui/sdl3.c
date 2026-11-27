@@ -21,6 +21,17 @@
 
 #include "sdl3-gui.h"
 
+/* Guest-driven display rotation (weak: only machines with a tegra DC
+ * provide these; see hw/arm/tegra2/.../dc/dc_rotate.h). */
+extern void tegra_dc_set_rotation_override(int rotate)
+    __attribute__((weak));
+extern int tegra_dc_get_effective_rotation(void)
+    __attribute__((weak));
+extern bool tegra_dc_effective_is_auto(void)
+    __attribute__((weak));
+extern bool tegra_dc_has_display(void)
+    __attribute__((weak));
+
 #ifdef CONFIG_METAL
 extern void *tegra_dc_metal_get_pixelbuffer(void *console_key, int *out_w, int *out_h)
     __attribute__((weak));
@@ -460,6 +471,9 @@ static void sdl3_frame(void)
         .active = sdl3_active,
         .running = runstate_is_running(),
         .fullscreen = sdl3_fullscreen,
+        .rotate = 0,
+        .has_rotate = false,
+        .rotate_auto = true,
     };
     Sdl3GuiActions actions;
     SDL_Event ev;
@@ -469,10 +483,23 @@ static void sdl3_frame(void)
         sdl3_handle_event(&ev);
     }
 
+    if (tegra_dc_has_display && tegra_dc_has_display()) {
+        state.has_rotate = true;
+        if (tegra_dc_get_effective_rotation) {
+            state.rotate = tegra_dc_get_effective_rotation();
+        }
+        if (tegra_dc_effective_is_auto) {
+            state.rotate_auto = tegra_dc_effective_is_auto();
+        }
+    }
+
     sdl3_gui_frame(&state, &actions);
     sdl3_screen = actions.screen;
 
     sdl3_select(actions.select_console);
+    if (actions.set_rotate > -2 && tegra_dc_set_rotation_override) {
+        tegra_dc_set_rotation_override(actions.set_rotate);
+    }
     if (actions.toggle_pause) {
         if (runstate_is_running()) {
             vm_stop(RUN_STATE_PAUSED);

@@ -55,15 +55,15 @@
                    | CAP_COLOR_SPACE_CONVERSION_BIT \
                    | CAP_HORIZONTAL_FILTERING_BIT)
 
-typedef struct tegra_dc_state {
-    SysBusDevice parent_obj;
+typedef struct tegra_dc_state {    SysBusDevice parent_obj;
 
     QemuConsole *console;
     qemu_irq irq;
 
     uint32_t disp_width;
     uint32_t disp_height;
-    int32_t rotate;
+    int32_t rotate; /* TEGRA_ROTATE_AUTO (-1) follows the guest, else degrees */
+    int shown_rotate; /* effective rotation of the last composed frame */
     uint32_t shown_background;
     pixman_image_t *canvas; /* windows are blended here */
 #ifdef CONFIG_METAL
@@ -100,6 +100,9 @@ typedef struct tegra_dc_state {
     uint8_t disp_refresh_rate;
     ptimer_state *ptimer;
 } tegra_dc;
+
+static uint64_t last_2d_addr;
+static uint32_t last_2d_xform;
 
 enum {
     DC_COM_CMU_CSC_KRR = 0x32a, /* through KBB at 0x332 */
@@ -517,6 +520,9 @@ static void tegra_dc_priv_reset(DeviceState *dev)
     reset_window(&s->win_c);
     reset_window(&s->win_d);
     reset_window(&s->win_t);
+    /* A new boot replays its own 2D composes; forget the previous run's. */
+    qatomic_set(&last_2d_addr, 0);
+    qatomic_set(&last_2d_xform, 0);
 }
 
 static const MemoryRegionOps tegra_dc_mem_ops = {
@@ -830,6 +836,130 @@ static uint32_t tegra_dc_module_read(struct host1x_module *module,
     return ret;
 }
 
+void tegra_dc_note_2d_compose(uint64_t dst_addr, uint32_t xform)
+{
+    qatomic_set(&last_2d_addr, dst_addr);
+    qatomic_set(&last_2d_xform, xform);
+}
+
+#define TEGRA_DC_MAX_INSTANCES 2
+static tegra_dc *dc_instances[TEGRA_DC_MAX_INSTANCES];
+static int dc_num_instances;
+
+void tegra_dc_set_rotation_override(int rotate)
+{
+    for (int i = 0; i < dc_num_instances; i++) {
+        dc_instances[i]->rotate = rotate;
+    }
+}
+
+int tegra_dc_get_rotation_override(void)
+{
+    if (dc_num_instances > 0) {
+        return dc_instances[0]->rotate;
+    }
+    return TEGRA_ROTATE_AUTO;
+}
+
+int tegra_dc_get_effective_rotation(void)
+{
+    if (dc_num_instances > 0) {
+        return dc_instances[0]->shown_rotate;
+    }
+    return 0;
+}
+
+bool tegra_dc_effective_is_auto(void)
+{
+    return tegra_dc_get_rotation_override() == TEGRA_ROTATE_AUTO;
+}
+
+bool tegra_dc_has_display(void)
+{
+    return dc_num_instances > 0;
+}
+
+typedef struct Turn {
+    int a, b, c, d; /* [[a b] [c d]] */
+} Turn;
+
+static Turn turn_of_xform(uint32_t xf)
+{
+    int fx = (xf & TEGRA_XF_FLIP_X) ? -1 : 1;
+    int fy = (xf & TEGRA_XF_FLIP_Y) ? -1 : 1;
+    if (xf & TEGRA_XF_TRANSPOSE) {
+        return (Turn){ 0, fy, fx, 0 };
+    }
+    return (Turn){ fx, 0, 0, fy };
+}
+
+static Turn turn_mul(Turn l, Turn r)
+{
+    return (Turn){ l.a * r.a + l.b * r.c, l.a * r.b + l.b * r.d,
+                   l.c * r.a + l.d * r.c, l.c * r.b + l.d * r.d };
+}
+
+
+static int undo_rot(Turn t)
+{
+    if (t.a * t.d - t.b * t.c != 1) {
+        return 0;
+    }
+    Turn inv = { t.a, t.c, t.b, t.d }; /* a rotation's inverse is its transpose */
+    if (inv.a == 0 && inv.b == -1) {
+        return 1;
+    }
+    if (inv.a == -1) {
+        return 2;
+    }
+    if (inv.a == 0 && inv.b == 1) {
+        return 3;
+    }
+    return 0;
+}
+
+static int tegra_dc_auto_rotate(tegra_dc *s)
+{
+    display_window *wins[] = { &s->win_a, &s->win_b, &s->win_c, &s->win_d,
+                               &s->win_t };
+    display_window *primary = NULL;
+    uint64_t primary_area = 0;
+
+    for (unsigned i = 0; i < ARRAY_SIZE(wins); i++) {
+        win_common_regs *r = &wins[i]->regs_shown;
+        uint64_t area;
+
+        if (!r->win_options.win_enable) {
+            continue;
+        }
+        area = (uint64_t)r->win_size.h_size * r->win_size.v_size;
+        if (!primary || area > primary_area) {
+            primary = wins[i];
+            primary_area = area;
+        }
+    }
+    if (!primary) {
+        return 0;
+    }
+
+    win_common_regs *r = &primary->regs_shown;
+    uint32_t xf = (r->win_options.h_direction ? TEGRA_XF_FLIP_X : 0) |
+                  (r->win_options.v_direction ? TEGRA_XF_FLIP_Y : 0) |
+                  ((r->win_options.reg32 & BIT(4)) ? TEGRA_XF_TRANSPOSE : 0);
+    Turn t = turn_of_xform(xf);
+
+    if (qatomic_read(&last_2d_addr) != 0 &&
+        display_window_base_addr(primary) == qatomic_read(&last_2d_addr)) {
+        t = turn_mul(t, turn_of_xform(qatomic_read(&last_2d_xform)));
+    }
+    switch (undo_rot(t)) {
+    case 1: return 90;
+    case 2: return 180;
+    case 3: return 270;
+    default: return 0;
+    }
+}
+
 // NOTE: Blending is not handled.
 static void tegra_dc_compose(void *opaque)
 {
@@ -841,14 +971,20 @@ static void tegra_dc_compose(void *opaque)
         return;
     }
 
-    /* The canvas is in the panel's orientation; the console may be rotated. */
     int width = s->dc.disp_disp_active.h_disp_active;
     int height = s->dc.disp_disp_active.v_disp_active;
+    int rot = s->rotate == TEGRA_ROTATE_AUTO ? tegra_dc_auto_rotate(s)
+                                             : s->rotate;
     int con_width = width, con_height = height;
-    if (s->rotate == 90 || s->rotate == 270) {
+    if (rot == 90 || rot == 270) {
         con_width = height;
         con_height = width;
     }
+    if (rot != s->shown_rotate) {
+        printf("%s: view rotation %d -> %d%s\n", __func__, s->shown_rotate, rot,
+               s->rotate == TEGRA_ROTATE_AUTO ? " (auto)" : " (manual)");
+    }
+    s->shown_rotate = rot;
 
     DisplaySurface *surface = qemu_console_surface(s->console);
     if (!surface || surface_width(surface) != con_width || surface_height(surface) != con_height ||
@@ -993,7 +1129,7 @@ static void tegra_dc_compose(void *opaque)
             uint32_t bg_rgba = tegra_board >= TEGRAX1_BOARD ? s->shown_background : 0;
             if (s->metal_comp &&
                 tegra_dc_metal_compose(s->metal_comp, width, height, con_width, con_height,
-                                       s->rotate, bg_rgba, cmu_lut, mwins, nmwins)) {
+                                       rot, bg_rgba, cmu_lut, mwins, nmwins)) {
                 bql_lock();
                 dpy_gfx_update(s->console, 0, 0, con_width, con_height);
                 return;
@@ -1015,8 +1151,8 @@ static void tegra_dc_compose(void *opaque)
 
     /* One rotation for the whole picture. */
     int x = 0, y = 0;
-    if (s->rotate) {
-        tegra_dc_pixman_transform_rotate(s->canvas, s->rotate, &x, &y, &width, &height);
+    if (rot) {
+        tegra_dc_pixman_transform_rotate(s->canvas, rot, &x, &y, &width, &height);
     }
     pixman_image_composite(PIXMAN_OP_SRC, s->canvas, NULL,
                            qemu_console_surface(s->console)->image,
@@ -1062,12 +1198,19 @@ static void tegra_dc_priv_realize(DeviceState *dev, Error **errp)
     register_host1x_bus_module(&s->module, s);
 
     s->console = graphic_console_init(DEVICE(dev), 0, &tegra_dc_ops, s);
+
+    if (dc_num_instances < TEGRA_DC_MAX_INSTANCES) {
+        dc_instances[dc_num_instances++] = s;
+    }
+    object_property_set_description(OBJECT(dev), "rotate",
+                                    "-1 follows the guest (DC/VIC turns), "
+                                    "else a fixed 0/90/180/270 view rotation");
 }
 
 static Property tegra_dc_properties[] = {
     DEFINE_PROP_UINT32("display_width",  tegra_dc, disp_width, 1366),
     DEFINE_PROP_UINT32("display_height", tegra_dc, disp_height, 768),
-    DEFINE_PROP_INT32("rotate",  tegra_dc, rotate, 0),
+    DEFINE_PROP_INT32("rotate",  tegra_dc, rotate, TEGRA_ROTATE_AUTO),
     DEFINE_PROP_UINT8("refresh_rate", tegra_dc, disp_refresh_rate, 60),
     DEFINE_PROP_UINT8("class_id", tegra_dc, module.class_id, 0x70),
     DEFINE_PROP_END_OF_LIST(),

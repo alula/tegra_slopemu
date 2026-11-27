@@ -19,7 +19,10 @@
 #include <string>
 #include <unordered_map>
 
+#ifdef _WIN32
+#else
 #include <dlfcn.h>
+#endif
 #include <epoxy/gl.h>
 
 #include "../core.h"
@@ -288,6 +291,9 @@ class RenderDoc {
 public:
     static std::unique_ptr<RenderDoc> load()
     {
+#ifdef _WIN32
+        return nullptr;
+#else
         void *lib = dlopen("librenderdoc.so", RTLD_NOW | RTLD_NOLOAD);
         if (!lib) {
             return nullptr;
@@ -299,6 +305,7 @@ public:
             return nullptr;
         }
         return std::unique_ptr<RenderDoc>(new RenderDoc(api));
+#endif
     }
 
     bool capturing() const { return capturing_; }

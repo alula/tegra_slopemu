@@ -34,8 +34,6 @@ array = "fuse_array_raw_t210.bin"
 file = "~/.switch/prod.keys"
 
 [keys.se_keyslots]
-# 0x40-byte values also set the keyslot's data override (see se.c).
-11 = "tsec_root_key_02"
 14 = "secure_boot_key"
 15 = "device_key"
 

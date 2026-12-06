@@ -1,3 +1,14 @@
+# tegra-qemu
+Nintendo Switch/Tegra X1(+) Low Level emulator
+
+Features:
+ - Full booting of Horizon OS
+ - OpenGL and Metal graphics backends
+ - Extremely high accuracy
+ - Support for (almost) every hardware block
+ - Emulation of (almost) every hardware peripheral
+ - Support for Erista and Mariko
+
 # Tegra README
 
 ## Build

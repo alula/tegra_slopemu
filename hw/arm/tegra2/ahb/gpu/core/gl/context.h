@@ -10,7 +10,12 @@
 #include <memory>
 #include <string>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <epoxy/wgl.h>
+#else
 #include <epoxy/egl.h>
+#endif
 
 namespace tegra_gpu::gl {
 
@@ -40,8 +45,14 @@ public:
 private:
     Context() = default;
 
+#ifdef _WIN32
+    void *dc_ = nullptr;      // HDC
+    void *wnd_ = nullptr;     // HWND
+    void *context_ = nullptr; // HGLRC
+#else
     EGLDisplay display_ = EGL_NO_DISPLAY;
     EGLContext context_ = EGL_NO_CONTEXT;
+#endif
     std::string description_;
 };
 

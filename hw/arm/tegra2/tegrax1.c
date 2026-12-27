@@ -57,6 +57,7 @@
 
 #include "ahb/host1x/modules/tsec/tsec.h"
 #include "joycon/joycon.h"
+#include "ahb/apb_dma/apb_dma.h"
 #include "apb/uart/uart.h"
 #include "pcie/pcie.h"
 #include "hw/pci/pci.h"
@@ -1115,6 +1116,12 @@ static void __tegrax1_init(MachineState *machine)
                                      DEVICE_LITTLE_ENDIAN);
     tegra_uartd_vendor_dev = sysbus_create_simple("tegra.uart", TEGRA_UARTD_BASE+0x20, NULL);
     tegra_uart_set_serial(tegra_uartd_vendor_dev, tegra_uartd_dev, sysmem, TEGRA_UARTD_BASE);
+
+    /* By their DMA requestors. */
+    tegra_apb_dma_connect_uart(tegra_apb_dma_dev, 8, tegra_uarta_dev);
+    tegra_apb_dma_connect_uart(tegra_apb_dma_dev, 9, tegra_uartb_dev);
+    tegra_apb_dma_connect_uart(tegra_apb_dma_dev, 10, tegra_uartc_dev);
+    tegra_apb_dma_connect_uart(tegra_apb_dma_dev, 19, tegra_uartd_dev);
 
     /* IOBIST */
     tegra_iobist_dev = tegra_init_dummyio(TEGRA_IOBIST_BASE, TEGRA_IOBIST_SIZE, "tegra.iobist", false);

@@ -93,6 +93,7 @@ void tegra_uart_set_serial(void *dev, void *serial, MemoryRegion *sysmem,
     tegra_uart *s = TEGRA_UART(dev);
 
     s->serial = serial;
+    s->serial->serial.tegra = true;
     memory_region_init_io(&s->lsr_iomem, OBJECT(dev), &tegra_uart_lsr_ops, s,
                           "tegra.uart-lsr", 4);
     memory_region_add_subregion_overlap(sysmem, base + 0x14, &s->lsr_iomem, 1);

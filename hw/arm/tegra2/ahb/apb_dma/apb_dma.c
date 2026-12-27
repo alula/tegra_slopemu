@@ -38,6 +38,9 @@
 #define WR_MASKED(r, d, m)  r = (r & ~m##_WRMASK) | (d & m##_WRMASK)
 
 #define MAX_CHANNELS 32
+#define MAX_REQUESTORS 32
+
+#define CHANNEL_CSRE_PAUSE BIT(31)
 
 typedef struct tegra_apb_dma_channel_state {
     qemu_irq irq;
@@ -106,6 +109,9 @@ typedef struct tegra_apb_dma_state {
     DEFINE_REG32(chan_wt_reg3);
     DEFINE_REG32(channel_swid_1);
     tegra_apb_dma_channel channels[MAX_CHANNELS];
+
+    SerialState *uarts[MAX_REQUESTORS]; /* by CSR.req_sel */
+    QEMUBH *rx_bh;
 } tegra_apb_dma;
 
 static const VMStateDescription vmstate_tegra_apb_dma = {
@@ -191,6 +197,89 @@ static void tegra_apb_dma_get_channel(void *opaque, hwaddr *offset, tegra_apb_dm
     }
 
     if (out_id) *out_id = id;
+}
+
+/* The UART an enabled channel receives from as its data comes in, or NULL. */
+static SerialState *tegra_apb_dma_rx_uart(tegra_apb_dma *s, tegra_apb_dma_channel *channel)
+{
+    if (!channel->channel_csr.enb || !channel->channel_csr.flow || channel->channel_csr.dir) {
+        return NULL;
+    }
+    return s->uarts[channel->channel_csr.req_sel];
+}
+
+/*
+ * Moves the whole words the UART has received. The channel stays active until
+ * its block is complete or it is disabled: guests start more than they expect,
+ * and find out how much came from the byte count once the UART goes idle.
+ */
+static void tegra_apb_dma_rx(tegra_apb_dma *s, uint32_t id)
+{
+    tegra_apb_dma_channel *channel = &s->channels[id];
+    SerialState *uart = tegra_apb_dma_rx_uart(s, channel);
+    uint32_t size = (channel->channel_wcount.reg32 & ~3) + 4;
+    uint32_t apb_ptr = channel->channel_apb_ptr.reg32 & ~3;
+    uint32_t *moved = &channel->channel_dma_byte_sta.reg32;
+
+    if (!uart) {
+        return;
+    }
+    if (channel->channel_csre.reg32 & CHANNEL_CSRE_PAUSE) {
+        channel->channel_sta.bsy = 0;
+        return;
+    }
+
+    while (*moved < size && fifo8_num_used(&uart->recv_fifo) >= 4) {
+        uint8_t word[4];
+
+        for (size_t i = 0; i < sizeof(word); i++) {
+            address_space_read(&address_space_memory, apb_ptr, MEMTXATTRS_UNSPECIFIED, &word[i], 1);
+        }
+        dma_memory_write(s->dma_as, (channel->channel_ahb_ptr.reg32 & ~3) + *moved, word, sizeof(word),
+                         MEMTXATTRS_UNSPECIFIED);
+        *moved += sizeof(word);
+    }
+
+    channel->channel_sta.bsy = *moved < size;
+    if (*moved < size) {
+        channel->channel_sta.count = (size - *moved) / 4 - 1;
+        channel->channel_word_transfer.reg32 = size - *moved - 4;
+        return;
+    }
+
+    channel->channel_sta.count = 0;
+    channel->channel_word_transfer.reg32 = 0;
+    channel->channel_csr.enb = 0;
+    if (channel->channel_csr.ie_eoc) {
+        channel->channel_sta.ise_eoc = 1;
+    }
+    tegra_apb_dma_update_irq(s);
+}
+
+static void tegra_apb_dma_rx_bh(void *opaque)
+{
+    tegra_apb_dma *s = opaque;
+
+    for (uint32_t i = 0; i < s->num_channels; i++) {
+        tegra_apb_dma_rx(s, i);
+    }
+}
+
+/* From within the character device's write: the UART cannot be read here. */
+static void tegra_apb_dma_rx_notify(void *opaque)
+{
+    tegra_apb_dma *s = opaque;
+
+    qemu_bh_schedule(s->rx_bh);
+}
+
+void tegra_apb_dma_connect_uart(DeviceState *dev, uint32_t req_sel, SerialMM *uart)
+{
+    tegra_apb_dma *s = TEGRA_APB_DMA(dev);
+
+    s->uarts[req_sel] = &uart->serial;
+    uart->serial.rx_notify = tegra_apb_dma_rx_notify;
+    uart->serial.rx_notify_opaque = s;
 }
 
 static uint64_t tegra_apb_dma_priv_read(void *opaque, hwaddr offset,
@@ -378,8 +467,13 @@ static void tegra_apb_dma_priv_write(void *opaque, hwaddr offset,
     case CHANNEL_CSR_OFFSET:
         TRACE_WRITE(s->iomem.addr, offset, channel->channel_csr.reg32, value);
         channel->channel_csr.reg32 = value;
+        channel->channel_sta.bsy = 0;
 
-        if (channel->channel_csr.enb) { // Enable DMA transfer
+        if (tegra_apb_dma_rx_uart(s, channel)) {
+            channel->channel_dma_byte_sta.reg32 = 0;
+            tegra_apb_dma_rx(s, channel_id);
+        }
+        else if (channel->channel_csr.enb) { // Enable DMA transfer
             size_t bus_size = 1 << channel->channel_apb_seq.apb_bus_width; // bus width in bytes
             uint32_t wcount = (channel->channel_wcount.reg32>>2)+1;
             uint32_t apb_ptr_reg = channel->channel_apb_ptr.reg32 & ~0x3;
@@ -464,6 +558,7 @@ static void tegra_apb_dma_priv_write(void *opaque, hwaddr offset,
         if (tegra_board >= TEGRAX1_BOARD) {
             TRACE_WRITE(s->iomem.addr, offset, channel->channel_csre.reg32, value);
             channel->channel_csre.reg32 = value;
+            tegra_apb_dma_rx(s, channel_id);
         }
         break;
     case CHANNEL_AHB_PTR_OFFSET:
@@ -563,6 +658,8 @@ static void tegra_apb_dma_priv_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->iomem, OBJECT(dev), &tegra_apb_dma_mem_ops, s,
                           "tegra.apb_dma", TEGRA_APB_DMA_SIZE + (num_channels * channel_size));
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
+
+    s->rx_bh = qemu_bh_new_guarded(tegra_apb_dma_rx_bh, s, &dev->mem_reentrancy_guard);
 
     // TODO: Is this Ppcs or Ppcs1?
     s->dma_as = tegra_mc_get_iommu_address_space(TegraIommuDeviceName_Ppcs, NULL);

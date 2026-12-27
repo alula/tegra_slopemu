@@ -72,6 +72,12 @@ struct SerialState {
 
     QEMUTimer *fifo_timeout_timer;
     int timeout_ipending;           /* timeout interrupt pending state */
+    /* Called when data was received, for a DMA engine. */
+    void (*rx_notify)(void *opaque);
+    void *rx_notify_opaque;
+
+    bool tegra;                     /* has Tegra's receive interrupts */
+    bool eord_ipending;             /* end of received data interrupt (Tegra) */
 
     uint64_t char_transmit_time;    /* time to transmit a char in ticks */
     int poll_msl;

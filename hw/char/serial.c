@@ -44,6 +44,8 @@
 #define UART_IER_RLSI   0x04    /* Enable receiver line status interrupt */
 #define UART_IER_THRI   0x02    /* Enable Transmitter holding register int. */
 #define UART_IER_RDI    0x01    /* Enable receiver data interrupt */
+#define UART_IER_RTOI   0x10    /* Tegra: enable receiver timeout interrupt */
+#define UART_IER_EORDI  0x20    /* Tegra: enable end of received data interrupt */
 
 #define UART_IIR_NO_INT 0x01    /* No interrupts pending */
 #define UART_IIR_ID     0x06    /* Mask for the interrupt ID */
@@ -53,6 +55,7 @@
 #define UART_IIR_RDI    0x04    /* Receiver data interrupt */
 #define UART_IIR_RLSI   0x06    /* Receiver line status interrupt */
 #define UART_IIR_CTI    0x0C    /* Character Timeout Indication */
+#define UART_IIR_EORD   0x08    /* Tegra: End of Received Data */
 
 #define UART_IIR_FENF   0x80    /* Fifo enabled, but not functioning */
 #define UART_IIR_FE     0xC0    /* Fifo enabled */
@@ -121,15 +124,18 @@ static void serial_update_irq(SerialState *s)
 
     if ((s->ier & UART_IER_RLSI) && (s->lsr & UART_LSR_INT_ANY)) {
         tmp_iir = UART_IIR_RLSI;
-    } else if ((s->ier & UART_IER_RDI) && s->timeout_ipending) {
+    } else if ((s->ier & (s->tegra ? UART_IER_RTOI : UART_IER_RDI)) &&
+               s->timeout_ipending) {
         /* Note that(s->ier & UART_IER_RDI) can mask this interrupt,
          * this is not in the specification but is observed on existing
-         * hardware.  */
+         * hardware. Tegra's has an enable bit of its own. */
         tmp_iir = UART_IIR_CTI;
     } else if ((s->ier & UART_IER_RDI) && (s->lsr & UART_LSR_DR) &&
                (!(s->fcr & UART_FCR_FE) ||
                 s->recv_fifo.num >= s->recv_fifo_itl)) {
         tmp_iir = UART_IIR_RDI;
+    } else if ((s->ier & UART_IER_EORDI) && s->eord_ipending) {
+        tmp_iir = UART_IIR_EORD;
     } else if ((s->ier & UART_IER_THRI) && s->thr_ipending) {
         tmp_iir = UART_IIR_THRI;
     } else if ((s->ier & UART_IER_MSI) && (s->msr & UART_MSR_ANY_DELTA)) {
@@ -365,8 +371,12 @@ static void serial_ioport_write(void *opaque, hwaddr addr, uint64_t val,
             s->divider = deposit32(s->divider, 8 * addr, 8, val);
             serial_update_parameters(s);
         } else {
-            uint8_t changed = (s->ier ^ val) & 0x0f;
-            s->ier = val & 0x0f;
+            uint8_t mask = s->tegra ? 0x3f : 0x0f;
+            uint8_t changed = (s->ier ^ val) & mask;
+            s->ier = val & mask;
+            if (!(s->ier & UART_IER_EORDI)) {
+                s->eord_ipending = false;
+            }
             /* If the backend device is a real serial port, turn polling of the modem
              * status lines on physical port on or off depending on UART_IER_MSI state.
              */
@@ -416,6 +426,7 @@ static void serial_ioport_write(void *opaque, hwaddr addr, uint64_t val,
             s->lsr &= ~(UART_LSR_DR | UART_LSR_BI);
             timer_del(s->fifo_timeout_timer);
             s->timeout_ipending = 0;
+            s->eord_ipending = false;
             fifo8_reset(&s->recv_fifo);
         }
 
@@ -479,11 +490,13 @@ static uint64_t serial_ioport_read(void *opaque, hwaddr addr, unsigned size)
             ret = extract16(s->divider, 8 * addr, 8);
         } else {
             if(s->fcr & UART_FCR_FE) {
-                ret = fifo8_is_empty(&s->recv_fifo) ?
-                            0 : fifo8_pop(&s->recv_fifo);
+                bool popped = !fifo8_is_empty(&s->recv_fifo);
+
+                ret = popped ? fifo8_pop(&s->recv_fifo) : 0;
                 if (s->recv_fifo.num == 0) {
                     s->lsr &= ~(UART_LSR_DR | UART_LSR_BI);
-                } else {
+                }
+                if (s->recv_fifo.num || (s->tegra && popped)) {
                     timer_mod(s->fifo_timeout_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + s->char_transmit_time * 4);
                 }
                 s->timeout_ipending = 0;
@@ -588,6 +601,10 @@ static void fifo_timeout_int (void *opaque) {
     if (s->recv_fifo.num) {
         s->timeout_ipending = 1;
         serial_update_irq(s);
+    } else if (s->tegra) {
+        /* All read, and nothing came after it. */
+        s->eord_ipending = true;
+        serial_update_irq(s);
     }
 }
 
@@ -604,6 +621,7 @@ static void serial_receive1(void *opaque, const uint8_t *buf, int size)
     if (s->wakeup) {
         qemu_system_wakeup_request(QEMU_WAKEUP_REASON_OTHER, NULL);
     }
+    s->eord_ipending = false;
     if(s->fcr & UART_FCR_FE) {
         int i;
         for (i = 0; i < size; i++) {
@@ -619,6 +637,9 @@ static void serial_receive1(void *opaque, const uint8_t *buf, int size)
         s->lsr |= UART_LSR_DR;
     }
     serial_update_irq(s);
+    if (s->rx_notify) {
+        s->rx_notify(s->rx_notify_opaque);
+    }
 }
 
 static void serial_event(void *opaque, QEMUChrEvent event)
@@ -801,6 +822,23 @@ static const VMStateDescription vmstate_serial_timeout_ipending = {
     }
 };
 
+static bool serial_eord_ipending_needed(void *opaque)
+{
+    SerialState *s = (SerialState *)opaque;
+    return s->eord_ipending;
+}
+
+static const VMStateDescription vmstate_serial_eord_ipending = {
+    .name = "serial/eord_ipending",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = serial_eord_ipending_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(eord_ipending, SerialState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static bool serial_poll_needed(void *opaque)
 {
     SerialState *s = (SerialState *)opaque;
@@ -846,6 +884,7 @@ const VMStateDescription vmstate_serial = {
         &vmstate_serial_xmit_fifo,
         &vmstate_serial_fifo_timeout_timer,
         &vmstate_serial_timeout_ipending,
+        &vmstate_serial_eord_ipending,
         &vmstate_serial_poll,
         NULL
     }
@@ -875,6 +914,7 @@ static void serial_reset(void *opaque)
     s->poll_msl = 0;
 
     s->timeout_ipending = 0;
+    s->eord_ipending = false;
     timer_del(s->fifo_timeout_timer);
     timer_del(s->modem_status_poll);
 

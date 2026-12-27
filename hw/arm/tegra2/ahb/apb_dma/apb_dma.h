@@ -1875,4 +1875,9 @@ typedef union channel_15_apb_seq_u {
     uint32_t reg32;
 } channel_15_apb_seq_t;
 
+#include "hw/char/serial.h"
+
+/* Paces transfers from @uart with CSR.req_sel @req_sel by what it receives. */
+void tegra_apb_dma_connect_uart(DeviceState *dev, uint32_t req_sel, SerialMM *uart);
+
 #endif // TEGRA_APB_DMA_H

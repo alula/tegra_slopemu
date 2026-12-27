@@ -85,6 +85,9 @@ static void gui_update(void *opaque)
     DisplayState *ds = opaque;
     DisplayChangeListener *dcl;
 
+    /* Before the refresh: the time it takes must not add to the interval. */
+    ds->last_update = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+
     ds->refreshing = true;
     dpy_refresh(ds);
     ds->refreshing = false;
@@ -100,7 +103,6 @@ static void gui_update(void *opaque)
         ds->update_interval = interval;
         trace_console_refresh(interval);
     }
-    ds->last_update = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     timer_mod(ds->gui_timer, ds->last_update + interval);
 }
 

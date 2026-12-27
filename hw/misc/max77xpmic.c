@@ -112,9 +112,10 @@ static const VMStateDescription vmstate_max77xpmic = {
     }
 };
 
-static void max77xpmic_realize(DeviceState *dev, Error **errp)
+static void max77xpmic_reset(DeviceState *dev)
 {
     MAX77XPMICState *s = MAX77XPMIC(dev);
+    uint8_t en0 = s->regs[REG_ONOFFSTAT] & ONOFFSTAT_EN0;
 
     s->addr = -1;
 
@@ -141,6 +142,7 @@ static void max77xpmic_realize(DeviceState *dev, Error **errp)
     s->regs[0x42] = 0x07; // ONOFFCNFG2
 
     s->regs[0x5C] = s->version; // REG_CID4
+    s->regs[REG_ONOFFSTAT] |= en0; // The button may be held across the reset.
 
     switch (I2C_SLAVE(dev)->address) {
         case 0x1B: /* MAX77621 CPU */
@@ -154,6 +156,13 @@ static void max77xpmic_realize(DeviceState *dev, Error **errp)
         default:
             break;
     }
+
+    max77xpmic_update_irq(s);
+}
+
+static void max77xpmic_realize(DeviceState *dev, Error **errp)
+{
+    MAX77XPMICState *s = MAX77XPMIC(dev);
 
     s->en0_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, max77xpmic_en0_held, s);
     qdev_init_gpio_in_named(dev, max77xpmic_set_en0, "en0", 1);
@@ -263,6 +272,7 @@ static void max77xpmic_class_init(ObjectClass *klass, void *data)
     I2CSlaveClass *sc = I2C_SLAVE_CLASS(klass);
 
     dc->realize = max77xpmic_realize;
+    dc->reset = max77xpmic_reset;
     dc->vmsd = &vmstate_max77xpmic;
     sc->send = max77xpmic_send;
     sc->recv = max77xpmic_recv;

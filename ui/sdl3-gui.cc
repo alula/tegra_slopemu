@@ -215,6 +215,8 @@ void sdl3_gui_init(SDL_Window *window, SDL_Renderer *renderer)
     apply_scale();
 
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+    /* Controllers are the guest's. Opening one also breaks an empty charging grip slot. */
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
     ImGui_ImplSDLRenderer3_Init(renderer);
 }
 
@@ -228,6 +230,7 @@ void sdl3_gui_shutdown(void)
 bool sdl3_gui_process_event(const SDL_Event *ev)
 {
     ImGui_ImplSDL3_ProcessEvent(ev);
+    sdl3_switch_event(ev);
     if (ev->type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) {
         apply_scale();
     }

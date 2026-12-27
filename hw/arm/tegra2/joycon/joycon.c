@@ -10,8 +10,9 @@
  * as Bluetooth: output reports with rumble and subcommands from the
  * console, input reports (0x30, 0x21 for subcommand replies) back.
  *
- * Buttons, stick and battery are QOM properties, for frontends to set with
- * qom-set; "attached" plugs the Joy-Con into the rail and out of it.
+ * Buttons, stick, motion and battery are QOM properties, for frontends to set
+ * with qom-set; "attached" plugs the Joy-Con into the rail and out of it, and
+ * "rumble" is what the console plays on the actuator.
  *
  * This work is licensed under the GNU GPL license version 2 or later.
  */
@@ -21,6 +22,7 @@
 #include "qemu/cutils.h"
 #include "qemu/timer.h"
 #include "qapi/error.h"
+#include "qapi/qapi-builtin-visit.h"
 #include "qapi/visitor.h"
 #include "chardev/char.h"
 #include "sysemu/reset.h"
@@ -41,6 +43,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(NxJoyconState, CHARDEV_NX_JOYCON)
 #define JC_WIRED_GET_INFO 0x01
 
 /* SPI flash layout. */
+#define SPI_FACTORY_DATA 0x6000
+#define SPI_USER_DATA    0x8000
+#define SPI_DATA_SIZE    0x100
 #define SPI_PAIRING      0x2000
 #define SPI_SERIAL       0x6000
 #define SPI_DEVICE_TYPE  0x6012
@@ -51,6 +56,28 @@ OBJECT_DECLARE_SIMPLE_TYPE(NxJoyconState, CHARDEV_NX_JOYCON)
 #define SPI_COLORS       0x6050
 #define SPI_IMU_PARAMS   0x6080
 #define SPI_STICK_PARAMS 0x6086
+#define SPI_USER_STICK_CAL 0x8010
+#define SPI_USER_IMU_CAL 0x8026
+#define SPI_USER_CAL_MAGIC 0xA1B2
+
+/* The stick's center and travel in the synthesized calibration. */
+#define STICK_CENTER     0x800
+#define STICK_TRAVEL     0x600
+
+/* Sensitivities of the synthesized calibration: 4 g and 936 degrees/s. */
+#define IMU_ACCEL_SENS   0x4000
+#define IMU_GYRO_SENS    0x3BE7
+#define IMU_1G           (IMU_ACCEL_SENS / 4)
+
+/* The actuator's bands, in 1/32 octaves: from a gain of 1, from 160 and 320 Hz. */
+#define RUMBLE_AMP_MIN   (-8 * 32)
+#define RUMBLE_FREQ_MIN  (-2 * 32)
+#define RUMBLE_FREQ_MAX  (2 * 32 - 1)
+#define RUMBLE_SAMPLES   32
+
+typedef struct RumbleBand {
+    int amp, freq;
+} RumbleBand;
 
 struct NxJoyconState {
     Chardev parent;
@@ -59,12 +86,21 @@ struct NxJoyconState {
     bool attached;
     bool trace;
     uint32_t buttons; /* right | shared << 8 | left << 16 */
-    uint16_t stick_x, stick_y;
+    uint16_t stick_x, stick_y; /* as of the synthesized calibration */
+    /*
+     * Acceleration and angular rate, X, Y and Z each, in the axes of this
+     * Joy-Con's IMU and the units of the synthesized calibration.
+     */
+    int16_t motion[6];
+    RumbleBand rumble_low, rumble_high;
+    uint32_t rumble[RUMBLE_SAMPLES]; /* the last ones, as jc_rumble_pack() */
+    uint32_t rumble_count;           /* of all samples so far */
     uint8_t battery; /* 0 (empty) .. 4 (full) */
     uint8_t mac[6];
     uint8_t host_mac[6]; /* from Bluetooth pairing, least significant first */
     uint8_t ltk[16];
     uint8_t *spi;
+    bool spi_from_file;
     uint8_t timer;
     qemu_irq detect_n;
 
@@ -185,6 +221,34 @@ static void jc_pack_stick(uint8_t *out, uint16_t x, uint16_t y)
     out[2] = y >> 4;
 }
 
+static void jc_unpack_stick(const uint8_t *in, int xy[2])
+{
+    xy[0] = in[0] | (in[1] & 0xF) << 8;
+    xy[1] = in[1] >> 4 | in[2] << 4;
+}
+
+/* The stick as this Joy-Con would measure it, given its calibration. */
+static void jc_raw_stick(NxJoyconState *s, uint8_t *out)
+{
+    const uint8_t *cal = &s->spi[SPI_STICK_CAL + (s->right ? 9 : 0)];
+    const uint8_t *user = &s->spi[SPI_USER_STICK_CAL + (s->right ? 11 : 0)];
+    const int offset[2] = { s->stick_x - STICK_CENTER, s->stick_y - STICK_CENTER };
+    int center[2], below[2], above[2], raw[2];
+
+    if (lduw_le_p(user) == SPI_USER_CAL_MAGIC) {
+        cal = user + 2;
+    }
+    /* The left stick stores max, center, min, the right center, min, max. */
+    jc_unpack_stick(cal + (s->right ? 6 : 0), above);
+    jc_unpack_stick(cal + (s->right ? 0 : 3), center);
+    jc_unpack_stick(cal + (s->right ? 3 : 6), below);
+    for (int i = 0; i < 2; i++) {
+        raw[i] = center[i] + offset[i] * (offset[i] < 0 ? below : above)[i] / STICK_TRAVEL;
+        raw[i] = MAX(0, MIN(0xFFF, raw[i]));
+    }
+    jc_pack_stick(out, raw[0], raw[1]);
+}
+
 /* The input report header shared by all report ids. */
 static void jc_report_header(NxJoyconState *s, uint8_t *r, uint8_t id)
 {
@@ -199,22 +263,41 @@ static void jc_report_header(NxJoyconState *s, uint8_t *r, uint8_t id)
     r[3] = buttons;
     r[4] = buttons >> 8;
     r[5] = buttons >> 16;
-    if (s->right) {
-        jc_pack_stick(&r[9], s->stick_x, s->stick_y);
-    } else {
-        jc_pack_stick(&r[6], s->stick_x, s->stick_y);
-    }
+    jc_raw_stick(s, &r[s->right ? 9 : 6]);
     r[12] = 0x80; /* vibrator input report */
+}
+
+/* The motion as this Joy-Con's IMU would measure it, given its calibration. */
+static void jc_raw_motion(NxJoyconState *s, int16_t raw[6])
+{
+    /* Accelerometer origin and sensitivity, then the gyroscope's. */
+    const uint8_t *cal = &s->spi[SPI_IMU_CAL];
+
+    if (lduw_le_p(&s->spi[SPI_USER_IMU_CAL]) == SPI_USER_CAL_MAGIC) {
+        cal = &s->spi[SPI_USER_IMU_CAL + 2];
+    }
+    for (int i = 0; i < 6; i++) {
+        bool gyro = i >= 3;
+        const uint8_t *origin = &cal[(gyro ? 12 : 0) + i % 3 * 2];
+        int zero = ldsw_le_p(origin);
+        int value = s->motion[i] * (ldsw_le_p(origin + 6) - zero) /
+                    (gyro ? IMU_GYRO_SENS : IMU_ACCEL_SENS);
+
+        /* The console does not subtract the accelerometer's origin. */
+        raw[i] = MAX(INT16_MIN, MIN(INT16_MAX, value + (gyro ? zero : 0)));
+    }
 }
 
 static void jc_send_input(NxJoyconState *s)
 {
     uint8_t r[JC_REPORT_SIZE] = {};
+    int16_t raw[6];
 
     jc_report_header(s, r, 0x30);
-    /* Three IMU samples at rest: 1 g on the accelerometer's Z axis. */
-    for (int i = 0; i < 3; i++) {
-        stw_le_p(&r[13 + i * 12 + 4], 4096);
+    jc_raw_motion(s, raw);
+    /* Three IMU samples. */
+    for (int i = 0; i < 3 * 6; i++) {
+        stw_le_p(&r[13 + i * 2], raw[i % 6]);
     }
     jc_send_report(s, r, sizeof(r));
 }
@@ -379,11 +462,140 @@ static void jc_subcmd(NxJoyconState *s, uint8_t subcmd, const uint8_t *d,
     jc_send_subcmd_reply(s, subcmd, 0x80, out, 0);
 }
 
+static int jc_rumble_amp(unsigned code)
+{
+    if (code == 0) {
+        return RUMBLE_AMP_MIN;
+    } else if (code < 16) {
+        return 8 * (int)code - 248;
+    } else if (code < 32) {
+        return 2 * (int)code - 158;
+    }
+    return (int)code - 127;
+}
+
+static unsigned jc_rumble_amp_code(int amp)
+{
+    if (amp >= -95) {
+        return amp + 127;
+    } else if (amp >= -126) {
+        return (amp + 158) / 2;
+    }
+    return MAX(amp + 248, 0) / 8;
+}
+
+/* A band's 5-bit command: sets the amplitude or the frequency, or steps them. */
+static void jc_rumble_command(RumbleBand *b, unsigned cmd)
+{
+    static const int8_t amp_steps[5] = { 4, 1, 0, -1, -4 };
+    int step;
+
+    if (cmd == 0) {
+        b->amp = RUMBLE_AMP_MIN;
+        b->freq = 0;
+    } else if (cmd < 12) {
+        b->amp = -16 * ((int)cmd - 1);
+    } else if (cmd < 17) {
+        b->freq = 6 * ((int)cmd - 14);
+    } else {
+        /* Rows of frequency up, same, down. */
+        step = amp_steps[(cmd - 17) / 3];
+        b->amp = MAX(RUMBLE_AMP_MIN, MIN(0, b->amp + step));
+        step = 1 - (int)(cmd - 17) % 3;
+        b->freq = MAX(RUMBLE_FREQ_MIN, MIN(RUMBLE_FREQ_MAX, b->freq + step));
+    }
+}
+
+/* The form of rumble data that holds one sample and does not depend on others. */
+static uint32_t jc_rumble_pack(const RumbleBand *low, const RumbleBand *high)
+{
+    return 1u << 30 | jc_rumble_amp_code(low->amp) << 23 |
+           (low->freq - RUMBLE_FREQ_MIN) << 16 |
+           jc_rumble_amp_code(high->amp) << 9 | (high->freq - RUMBLE_FREQ_MIN) << 2;
+}
+
+static void jc_rumble_sample(NxJoyconState *s)
+{
+    s->rumble[s->rumble_count++ % RUMBLE_SAMPLES] =
+        jc_rumble_pack(&s->rumble_low, &s->rumble_high);
+}
+
+/* Commands for the low (upper bits) and the high band, and the resulting sample. */
+static void jc_rumble_commands(NxJoyconState *s, uint32_t cmds)
+{
+    jc_rumble_command(&s->rumble_low, extract32(cmds, 5, 5));
+    jc_rumble_command(&s->rumble_high, extract32(cmds, 0, 5));
+    jc_rumble_sample(s);
+}
+
+static void jc_rumble_stop(NxJoyconState *s)
+{
+    s->rumble_low = s->rumble_high = (RumbleBand) { .amp = RUMBLE_AMP_MIN };
+    jc_rumble_sample(s);
+}
+
+/*
+ * This side's rumble data: up to three samples of 5 ms, oldest in the upper
+ * bits. Bits 31:30 are their number, but forms with 7-bit absolute values
+ * share it with those made of commands only, which leave the low bits 0.
+ */
+static void jc_rumble(NxJoyconState *s, uint32_t d)
+{
+    RumbleBand *band = d & 1 ? &s->rumble_high : &s->rumble_low;
+    RumbleBand *other = d & 1 ? &s->rumble_low : &s->rumble_high;
+
+    switch (d >> 30) {
+    case 0:
+        break;
+    case 1:
+        if (!extract32(d, 0, 20)) {
+            jc_rumble_commands(s, extract32(d, 20, 10));
+        } else if (!extract32(d, 0, 2)) {
+            s->rumble_low.amp = jc_rumble_amp(extract32(d, 23, 7));
+            s->rumble_low.freq = (int)extract32(d, 16, 7) + RUMBLE_FREQ_MIN;
+            s->rumble_high.amp = jc_rumble_amp(extract32(d, 9, 7));
+            s->rumble_high.freq = (int)extract32(d, 2, 7) + RUMBLE_FREQ_MIN;
+            jc_rumble_sample(s);
+        } else {
+            /* Three samples after all, the first of one absolute value. */
+            if (d & 4) {
+                band->freq = (int)extract32(d, 23, 7) + RUMBLE_FREQ_MIN;
+            } else {
+                band->amp = jc_rumble_amp(extract32(d, 23, 7));
+            }
+            jc_rumble_sample(s);
+            jc_rumble_commands(s, extract32(d, 13, 10));
+            jc_rumble_commands(s, extract32(d, 3, 10));
+        }
+        break;
+    case 2:
+        if (!extract32(d, 0, 10)) {
+            jc_rumble_commands(s, extract32(d, 20, 10));
+            jc_rumble_commands(s, extract32(d, 10, 10));
+        } else {
+            band->amp = jc_rumble_amp(extract32(d, 23, 7));
+            band->freq = (int)extract32(d, 1, 7) + RUMBLE_FREQ_MIN;
+            jc_rumble_command(other, extract32(d, 18, 5));
+            jc_rumble_sample(s);
+            jc_rumble_commands(s, extract32(d, 8, 10));
+        }
+        break;
+    case 3:
+        jc_rumble_commands(s, extract32(d, 20, 10));
+        jc_rumble_commands(s, extract32(d, 10, 10));
+        jc_rumble_commands(s, extract32(d, 0, 10));
+        break;
+    }
+}
+
 /* An output report from the console. */
 static void jc_hid(NxJoyconState *s, const uint8_t *r, size_t len)
 {
     if (!len) {
         return;
+    }
+    if ((r[0] == 0x01 || r[0] == 0x10) && len >= 10) {
+        jc_rumble(s, ldl_le_p(&r[s->right ? 6 : 2]));
     }
     switch (r[0]) {
     case 0x01: /* rumble and subcommand */
@@ -509,6 +721,7 @@ static void jc_reset(void *opaque)
     s->rx_len = 0;
     g_byte_array_set_size(s->tx, 0);
     timer_del(s->reply_timer);
+    jc_rumble_stop(s);
     jc_update_detect(s);
 }
 
@@ -562,19 +775,14 @@ static void jc_make_spi(NxJoyconState *s)
     spi[SPI_COLOR_INFO] = 0x01;
     memset(&spi[SPI_IMU_CAL], 0, 24);
     for (int i = 0; i < 3; i++) {
-        stw_le_p(&spi[SPI_IMU_CAL + 6 + i * 2], 0x4000);  /* accel 1 g */
-        stw_le_p(&spi[SPI_IMU_CAL + 18 + i * 2], 0x3BE7); /* gyro scale */
+        stw_le_p(&spi[SPI_IMU_CAL + 6 + i * 2], IMU_ACCEL_SENS);
+        stw_le_p(&spi[SPI_IMU_CAL + 18 + i * 2], IMU_GYRO_SENS);
     }
-    /* Stick center 0x800, travel 0x600 each way; the left stick stores
-     * max, center, min, the right center, min, max. */
-    if (s->right) {
-        jc_pack_stick(cal, 0x800, 0x800);
-        jc_pack_stick(cal + 3, 0x600, 0x600);
-        jc_pack_stick(cal + 6, 0x600, 0x600);
-    } else {
-        jc_pack_stick(cal, 0x600, 0x600);
-        jc_pack_stick(cal + 3, 0x800, 0x800);
-        jc_pack_stick(cal + 6, 0x600, 0x600);
+    /* The center is the first of three on the right, the second on the left. */
+    for (int i = 0; i < 3; i++) {
+        uint16_t value = i == (s->right ? 0 : 1) ? STICK_CENTER : STICK_TRAVEL;
+
+        jc_pack_stick(cal + i * 3, value, value);
     }
     /* Neon blue left, neon red right; dark buttons. */
     if (s->right) {
@@ -601,6 +809,8 @@ Chardev *nx_joycon_new(const char *id, bool right, const char *spi_file,
     }
     s = CHARDEV_NX_JOYCON(chr);
     s->right = right;
+    /* At rest. The right one's IMU is mounted upside down. */
+    s->motion[2] = right ? -IMU_1G : IMU_1G;
     /* Nintendo's OUI. */
     memcpy(s->mac, "\x98\xB6\xE9\x00\x00\x00", 6);
     s->mac[5] = right ? 0x02 : 0x01;
@@ -626,6 +836,7 @@ Chardev *nx_joycon_new(const char *id, bool right, const char *spi_file,
             return NULL;
         }
         memcpy(s->spi, data, JC_SPI_SIZE);
+        s->spi_from_file = true;
     } else {
         jc_make_spi(s);
     }
@@ -654,6 +865,94 @@ static void jc_set_stick(Object *obj, Visitor *v, const char *name,
     *(uint16_t *)opaque = value;
 }
 
+static void jc_get_motion(Object *obj, Visitor *v, const char *name,
+                          void *opaque, Error **errp)
+{
+    NxJoyconState *s = CHARDEV_NX_JOYCON(obj);
+    g_autoptr(int16List) list = NULL;
+
+    for (int i = ARRAY_SIZE(s->motion) - 1; i >= 0; i--) {
+        QAPI_LIST_PREPEND(list, s->motion[i]);
+    }
+    visit_type_int16List(v, name, &list, errp);
+}
+
+static void jc_set_motion(Object *obj, Visitor *v, const char *name,
+                          void *opaque, Error **errp)
+{
+    NxJoyconState *s = CHARDEV_NX_JOYCON(obj);
+    g_autoptr(int16List) list = NULL;
+    int16_t motion[ARRAY_SIZE(s->motion)];
+    size_t n = 0;
+
+    if (!visit_type_int16List(v, name, &list, errp)) {
+        return;
+    }
+    for (int16List *e = list; e; e = e->next, n++) {
+        if (n < ARRAY_SIZE(motion)) {
+            motion[n] = e->value;
+        }
+    }
+    if (n != ARRAY_SIZE(motion)) {
+        error_setg(errp, "%s must have %zu values", name, ARRAY_SIZE(motion));
+        return;
+    }
+    memcpy(s->motion, motion, sizeof(motion));
+}
+
+static void jc_get_rumble(Object *obj, Visitor *v, const char *name,
+                          void *opaque, Error **errp)
+{
+    NxJoyconState *s = CHARDEV_NX_JOYCON(obj);
+    g_autoptr(uint32List) list = NULL;
+
+    for (uint32_t i = 1; i <= MIN(s->rumble_count, RUMBLE_SAMPLES); i++) {
+        QAPI_LIST_PREPEND(list, s->rumble[(s->rumble_count - i) % RUMBLE_SAMPLES]);
+    }
+    QAPI_LIST_PREPEND(list, s->rumble_count);
+    visit_type_uint32List(v, name, &list, errp);
+}
+
+/* A part of the SPI flash, @opaque being its address. */
+static void jc_get_spi_data(Object *obj, Visitor *v, const char *name,
+                            void *opaque, Error **errp)
+{
+    const uint8_t *data = &CHARDEV_NX_JOYCON(obj)->spi[(uintptr_t)opaque];
+    g_autoptr(uint8List) list = NULL;
+
+    for (int i = SPI_DATA_SIZE - 1; i >= 0; i--) {
+        QAPI_LIST_PREPEND(list, data[i]);
+    }
+    visit_type_uint8List(v, name, &list, errp);
+}
+
+static void jc_set_spi_data(Object *obj, Visitor *v, const char *name,
+                            void *opaque, Error **errp)
+{
+    g_autoptr(uint8List) list = NULL;
+    uint8_t data[SPI_DATA_SIZE];
+    size_t n = 0;
+
+    if (!visit_type_uint8List(v, name, &list, errp)) {
+        return;
+    }
+    for (uint8List *e = list; e; e = e->next, n++) {
+        if (n < sizeof(data)) {
+            data[n] = e->value;
+        }
+    }
+    if (n != sizeof(data)) {
+        error_setg(errp, "%s must have %zu values", name, sizeof(data));
+        return;
+    }
+    memcpy(&CHARDEV_NX_JOYCON(obj)->spi[(uintptr_t)opaque], data, sizeof(data));
+}
+
+static bool jc_get_spi_from_file(Object *obj, Error **errp)
+{
+    return CHARDEV_NX_JOYCON(obj)->spi_from_file;
+}
+
 static bool jc_get_attached(Object *obj, Error **errp)
 {
     return CHARDEV_NX_JOYCON(obj)->attached;
@@ -668,6 +967,7 @@ static void jc_set_attached(Object *obj, bool value, Error **errp)
     if (!value) {
         g_byte_array_set_size(s->tx, 0);
         timer_del(s->reply_timer);
+        jc_rumble_stop(s);
     }
     jc_update_detect(s);
 }
@@ -693,7 +993,7 @@ static void jc_init(Object *obj)
 
     s->attached = true;
     s->battery = 4;
-    s->stick_x = s->stick_y = 0x800;
+    s->stick_x = s->stick_y = STICK_CENTER;
     s->spi = g_malloc(JC_SPI_SIZE);
     s->tx = g_byte_array_new();
     s->reply_delay_us = 1000;
@@ -712,6 +1012,19 @@ static void jc_init(Object *obj)
                         NULL, &s->stick_x);
     object_property_add(obj, "stick-y", "uint16", jc_get_u16, jc_set_stick,
                         NULL, &s->stick_y);
+    object_property_add_bool(obj, "spi-from-file", jc_get_spi_from_file, NULL);
+    object_property_add(obj, "factory-data", "uint8List", jc_get_spi_data,
+                        jc_set_spi_data, NULL, (void *)(uintptr_t)SPI_FACTORY_DATA);
+    object_property_set_description(obj, "factory-data",
+        "serial number, colors and calibration; the console reads them when attached");
+    object_property_add(obj, "user-data", "uint8List", jc_get_spi_data,
+                        jc_set_spi_data, NULL, (void *)(uintptr_t)SPI_USER_DATA);
+    object_property_set_description(obj, "user-data", "the user's calibration");
+    object_property_add(obj, "motion", "int16List", jc_get_motion, jc_set_motion,
+                        NULL, NULL);
+    object_property_add(obj, "rumble", "uint32List", jc_get_rumble, NULL, NULL, NULL);
+    object_property_set_description(obj, "rumble",
+        "the number of rumble samples so far, then the last of them");
 }
 
 static void jc_finalize(Object *obj)

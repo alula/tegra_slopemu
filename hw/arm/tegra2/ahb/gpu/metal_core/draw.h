@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -69,6 +70,16 @@ struct DrawCall {
     size_t args_index = 0;
     bool args_instances = false;
     static constexpr uint32_t kMostArgsVertices = 1u << 16; /* @count's most then: as many are gathered */
+    /*
+     * The most vertices drawn of a draw, and of all its instances, as a count of garbage must not take the host's
+     * memory or keep the GPU busy: more than the GM20B could draw in several frames.
+     */
+    static constexpr uint32_t kMostVertices = 1u << 24;
+    static constexpr uint64_t kMostTotalVertices = 1ull << 26;
+    static uint32_t instances_within(uint32_t count, uint32_t instances)
+    {
+        return uint32_t(std::min<uint64_t>(instances, kMostTotalVertices / std::max(count, 1u)));
+    }
     /*
      * The @count indices, of @index_format, from @indices_offset of a pending write (as the arguments: @indices_ticket,
      * @indices_index), not known here: those of vertices past number @indices_most are taken as of that one, all the

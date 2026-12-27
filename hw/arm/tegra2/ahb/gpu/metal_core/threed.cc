@@ -899,6 +899,16 @@ private:
         channel_.trace("3d: draw topology %u first %u count %u instances %u indexed %d",
                        uint32_t(call.topology), call.first, call.count, call.instance_count,
                        call.indexed);
+        const uint32_t count = std::min(call.count, DrawCall::kMostVertices);
+        const uint32_t instances = DrawCall::instances_within(count, call.instance_count);
+        if (count != call.count || instances != call.instance_count) {
+            channel_.log_once("3d: draw of too many vertices cut short");
+            DrawCall cut = call;
+            cut.count = count;
+            cut.instance_count = instances;
+            execute(cut, *pipeline, predicate);
+            return;
+        }
         execute(call, *pipeline, predicate);
     }
 

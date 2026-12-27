@@ -17,6 +17,8 @@ OpenGL renderer, is used elsewhere. `gpu.c` drives either through `../gpu_core.h
 - A method the console's class refuses only ends the channel if the host has `channel_error` (`Channel::refuse`): QEMU
   has no way to tell the guest yet, which would wait for the channel's fences for good.
 - `TEGRA_GPU_SHADER_DUMP_DIR` names the shader dump directory if none is set.
+- A draw is cut short at `DrawCall::kMostVertices`, and its instances at `kMostTotalVertices` (`ThreedEngine::draw`):
+  without `guard`, indirect arguments of garbage are drawn as they are.
 - `settings.def` only has the settings the core reads (`SWVM_*` environment variables).
 
 ## Host services

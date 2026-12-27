@@ -412,8 +412,10 @@ kernel void stream_out(device const uint *captured [[buffer(0)]], device const u
 
 uint32_t MetalRenderer::most_instances(const DrawInput &in)
 {
-    return in.call.args_instances || in.pipeline->info[0].loads[Shader::IR::Attribute::InstanceId] ||
-                   writes_memory(in.pipeline->info[4])
+    if (in.call.args_instances) { /* (its count is known) */
+        return DrawCall::instances_within(in.call.count, kMostInstancesTold);
+    }
+    return in.pipeline->info[0].loads[Shader::IR::Attribute::InstanceId] || writes_memory(in.pipeline->info[4])
                ? kMostInstancesTold : kMostInstances;
 }
 

@@ -149,6 +149,7 @@ static void max77xpmic_realize(DeviceState *dev, Error **errp)
             break;
         case 0x3C:
             s->regs[0x5B] = 0x0B; // CID3
+            s->regs[0x27] = 0x00; // CNFG1_L2: HOS expects the SD card rail to be off at boot
             break;
         default:
             break;

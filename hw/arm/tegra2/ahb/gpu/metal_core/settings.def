@@ -1,0 +1,24 @@
+// The settings of the Metal GPU core: each is an environment variable, SWVM_<NAME>, read once at the start
+// (settings.h).
+//
+//   FLAG(NAME, default, description)            on unless 0
+//   NUMBER(NAME, default, description)
+//   TEXT(NAME, what it takes, description)      none by default
+// An empty one counts as not given.
+
+FLAG(SKIP_UNCOMPILED, 0, "leave out draws whose shaders are still being compiled, instead of waiting")
+FLAG(GPU_EXACT, 0, "as the console also where the difference cannot be seen (slower)")
+FLAG(COMPRESS_TARGETS, 1, "colour targets Metal can compress, where nothing needs them otherwise (0: none)")
+NUMBER(TEXTURE_CACHE_MB, 0, "the most memory cached textures take (0: 1024, or 3072 with GPU_EXACT)")
+FLAG(RENDER_THREAD, 1, "the renderer on a thread of its own")
+NUMBER(GPU_LAG, -1, "0 to 12: the GPU counts as so many batches behind, whatever it does (each run decides the same)")
+NUMBER(GPU_LAG_REAL, -1, "with GPU_LAG: a mask of the questions answered by the real GPU all the same (-1: the usual ones)")
+FLAG(GPU_CHAIN, 0, "each batch starts on the GPU once the one before is done")
+NUMBER(SKIP_LOADS, 1, "targets a render pass begins by painting over are not loaded (0: they are; 2: magenta first, for tests)")
+FLAG(HOLD_DISPLACED, 1, "a render target others are drawn over is written to memory only once that is looked at (0: at once)")
+FLAG(HOST_POISON, 0, "GPU registers the render thread is not sent read as 0xa5a5a5a5")
+FLAG(DRAW_LOG, 0, "each draw and dispatch")
+FLAG(PASS_LOG, 0, "each render pass's end, batch and frame")
+FLAG(TARGET_LOG, 0, "render targets made, displaced, written to memory and read there, clears and copies")
+NUMBER(GPU_SLOW, 0, "GPU batches done so many milliseconds after they were sent")
+TEXT(STALL_LOG, "FILE", "waits for shaders")

@@ -10,9 +10,6 @@
 #ifdef TEGRA_GPU_HAVE_GL
 #include "gl/renderer.h"
 #endif
-#ifdef TEGRA_GPU_HAVE_METAL
-#include "metal/renderer.h"
-#endif
 
 #include <chrono>
 #include <cstdio>
@@ -49,18 +46,17 @@ void Core::submit(const TegraGpuChannelDesc &desc, uint32_t get, uint32_t put)
     }
 }
 
+void Core::close_channel(uint32_t id)
+{
+    auto it = channels_.find(id);
+    if (it != channels_.end()) {
+        targets_.forget(it->second->memory());
+        channels_.erase(it);
+    }
+}
+
 bool Core::init_gl(const std::string &drm_device)
 {
-#ifdef TEGRA_GPU_HAVE_METAL
-    (void)drm_device;
-    std::string metal_error;
-    renderer_ = metal::make_renderer(*this, metal_error);
-    if (renderer_) {
-        uses_msl_ = true;
-        return true;
-    }
-    log("gpu: no Metal renderer: %s", metal_error.c_str());
-#endif
 #ifdef TEGRA_GPU_HAVE_GL
     std::string error;
     gl_ = gl::Thread::create(drm_device, error);
@@ -70,13 +66,10 @@ bool Core::init_gl(const std::string &drm_device)
     }
     log("gpu: renderer %s", gl_->description().c_str());
     gl_->run([this] { renderer_ = gl::make_renderer(*this); });
-    uses_msl_ = false;
     return true;
 #else
     (void)drm_device;
-#ifndef TEGRA_GPU_HAVE_METAL
     log("gpu: no host renderer: built without OpenGL or Metal");
-#endif
     return false;
 #endif
 }
@@ -252,6 +245,30 @@ void tegra_gpu_core_submit(TegraGpuCore *core, const TegraGpuChannelDesc *desc,
                            uint32_t get, uint32_t put)
 {
     core->core.submit(*desc, get, put);
+}
+
+/* Semaphore acquires and syncpoint waits do not hold a channel's work here. */
+bool tegra_gpu_core_resume(TegraGpuCore *core)
+{
+    return false;
+}
+
+void tegra_gpu_core_resume_unsatisfied(TegraGpuCore *core)
+{
+}
+
+void tegra_gpu_core_go_on(TegraGpuCore *core, uint32_t id)
+{
+}
+
+bool tegra_gpu_core_channel_waiting(TegraGpuCore *core, uint32_t id)
+{
+    return false;
+}
+
+void tegra_gpu_core_close_channel(TegraGpuCore *core, uint32_t id)
+{
+    core->core.close_channel(id);
 }
 
 } // extern "C"

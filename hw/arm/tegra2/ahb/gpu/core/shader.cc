@@ -21,7 +21,6 @@
 #include "core.h"
 #include "memory.h"
 #include "shader_recompiler/backend/glsl/emit_glsl.h"
-#include "shader_recompiler/backend/msl/emit_msl.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/host_translate_info.h"
@@ -314,23 +313,16 @@ const Shader::Profile &profile()
     return p;
 }
 
-const Shader::HostTranslateInfo &host_info(bool msl)
+const Shader::HostTranslateInfo &host_info()
 {
-    static const Shader::HostTranslateInfo h_gl = [] {
+    static const Shader::HostTranslateInfo h = [] {
         Shader::HostTranslateInfo h{};
         h.support_float64 = true;
         h.support_int64 = true;
         h.min_ssbo_alignment = 256;
         return h;
     }();
-    static const Shader::HostTranslateInfo h_msl = [] {
-        Shader::HostTranslateInfo h{};
-        h.support_float64 = false;
-        h.support_int64 = true;
-        h.min_ssbo_alignment = 256;
-        return h;
-    }();
-    return msl ? h_msl : h_gl;
+    return h;
 }
 
 /* The recompiler logs through a plain function pointer. */
@@ -465,7 +457,7 @@ bool ShaderCache::translate(const Entry &entry, Variant &variant, GpuMemory &mem
             Shader::Maxwell::Flow::CFG cfg(env, flow_pool_,
                                            start + uint32_t(sizeof(Shader::ProgramHeader)));
             programs[i] = Shader::Maxwell::TranslateProgram(inst_pool_, block_pool_, env, cfg,
-                                                            host_info(core_.uses_msl()));
+                                                            host_info());
             if (programs[i].info.requires_layer_emulation) {
                 core_.log_once("gpu: shader: unimplemented: layer emulation");
             }
@@ -481,16 +473,10 @@ bool ShaderCache::translate(const Entry &entry, Variant &variant, GpuMemory &mem
             const uint32_t stage = i - 1;
             const Shader::RuntimeInfo info = runtime_info(program, previous, regs, topology);
             Shader::Maxwell::ConvertLegacyToGeneric(program, info);
-            const bool next_is_gs = (i == kProgramVertexB && !entry.code[kProgramGeometry].empty());
-            pipeline->glsl[stage] = core_.uses_msl()
-                ? Shader::Backend::MSL::EmitMSL(profile(), info, program, bindings, next_is_gs)
-                : Shader::Backend::GLSL::EmitGLSL(profile(), info, program, bindings);
+            pipeline->glsl[stage] =
+                Shader::Backend::GLSL::EmitGLSL(profile(), info, program, bindings);
             pipeline->info[stage] = program.info;
             pipeline->present[stage] = true;
-            if (i == kProgramGeometry) {
-                pipeline->gs_output_vertices = program.output_vertices;
-                pipeline->gs_output_topology = program.output_topology;
-            }
             previous = &program;
         }
     } catch (const std::exception &e) {

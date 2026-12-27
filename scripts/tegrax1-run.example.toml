@@ -4,6 +4,11 @@
 
 qemu = "build/qemu-system-aarch64"
 memory = "4G"
+# The DRAM modules the guest identifies, apart from their size above. Erista:
+# samsung-hbmgch (default), hynix-nle, micron-wtc. Mariko: samsung-ammgcj,
+# samsung-aamgcl, samsung-abmgcl, micron-wte, micron-wtf, micron-wtb,
+# micron-wtb-8gb, hynix-nme, hynix-nee, hynix-nee-8gb, hynix-x267.
+# dram = "samsung-hbmgch"
 # asid-tlb-slots keeps the TLBs of recent guest processes (0 disables).
 accel = "tcg,thread=multi,asid-tlb-slots=16"
 display_rotate = 90

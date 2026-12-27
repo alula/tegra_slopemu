@@ -11,9 +11,6 @@
 /* Items of the main menu bar; nothing unless the machine is a Switch. */
 void sdl3_switch_menu(void);
 
-/* Hardware menu (DRAM type today, battery and friends tomorrow). */
-void sdl3_hardware_menu(void);
-
 /* The windows opened from that menu. */
 void sdl3_switch_windows(void);
 

@@ -132,6 +132,8 @@ class Launcher:
         if "display_rotate" in cfg:
             self.args += ["-global",
                           f"driver=tegra.dc,property=rotate,value={cfg['display_rotate']}"]
+        if "dram" in cfg:
+            self.args += ["-global", f"driver=tegra.emc,property=dram,value={cfg['dram']}"]
         gpu = cfg.get("gpu", {})
         if "gl" in gpu:
             self.args += ["-global",

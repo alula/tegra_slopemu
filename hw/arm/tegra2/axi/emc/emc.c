@@ -364,7 +364,6 @@ static const VMStateDescription vmstate_tegra_emc = {
 
 typedef struct emc_dram_module {
     const char *id;    /* -global "dram" value */
-    const char *label; /* Hardware > DRAM menu entry */
     uint8_t mfg;       /* MR5 */
     uint8_t rev1;      /* MR6 */
     uint8_t rev2;      /* MR7 */
@@ -375,21 +374,21 @@ typedef struct emc_dram_module {
 
 static const emc_dram_module emc_dram_modules[] = {
     /* Erista: 2 ranks x 2 dies x 512MB per channel (MR8 nibble 2) */
-    { "samsung-hbmgch", "Samsung HB-MGCH 2x2GB (Erista)", 1,   0x05, 0x00, 2, 2, 2 },
-    { "hynix-nle",      "SK Hynix NLE 2x2GB (Erista)",    6,   0x04, 0x00, 2, 2, 2 },
-    { "micron-wtc",     "Micron WT:C 2x2GB (Erista)",     255, 0x02, 0x00, 2, 2, 2 },
+    { "samsung-hbmgch", 1,   0x05, 0x00, 2, 2, 2 }, /* Samsung HB-MGCH 2x2GB (Erista) */
+    { "hynix-nle",      6,   0x04, 0x00, 2, 2, 2 }, /* SK Hynix NLE 2x2GB (Erista) */
+    { "micron-wtc",     255, 0x02, 0x00, 2, 2, 2 }, /* Micron WT:C 2x2GB (Erista) */
     /* Mariko: 2 dies x 1GB per chip (MR8 nibble 4), 2 chips = 4GB */
-    { "samsung-ammgcj", "Samsung AM-MGCJ 2x2GB (Mariko)", 1,   0x06, 0x10, 4, 1, 2 },
-    { "samsung-aamgcl", "Samsung AA-MGCL 2x2GB (Mariko)", 1,   0x07, 0x00, 4, 1, 2 },
-    { "samsung-abmgcl", "Samsung AB-MGCL 2x2GB (Mariko)", 1,   0x08, 0x00, 4, 1, 2 },
-    { "micron-wte",     "Micron WT:E 2x2GB (Mariko)",     255, 0x04, 0x10, 4, 1, 2 },
-    { "micron-wtf",     "Micron WT:F 2x2GB (Mariko)",     255, 0x05, 0x00, 4, 1, 2 },
-    { "micron-wtb",     "Micron WT:B 2x2GB (Mariko)",     255, 0x07, 0x00, 4, 1, 2 },
-    { "micron-wtb-8gb", "Micron WT:B 2x4GB (Mariko)",     255, 0x07, 0x00, 4, 2, 2 },
-    { "hynix-nme",      "SK Hynix NME 2x2GB (Mariko)",    6,   0x04, 0x00, 4, 1, 2 },
-    { "hynix-nee",      "SK Hynix NEE 2x2GB (Mariko)",    6,   0x06, 0x00, 4, 1, 2 },
-    { "hynix-nee-8gb",  "SK Hynix NEE 2x4GB (Mariko)",    6,   0x06, 0x00, 4, 2, 2 },
-    { "hynix-x267",     "SK Hynix x267 2x2GB (Mariko)",   6,   0x08, 0x00, 4, 1, 2 },
+    { "samsung-ammgcj", 1,   0x06, 0x10, 4, 1, 2 }, /* Samsung AM-MGCJ 2x2GB (Mariko) */
+    { "samsung-aamgcl", 1,   0x07, 0x00, 4, 1, 2 }, /* Samsung AA-MGCL 2x2GB (Mariko) */
+    { "samsung-abmgcl", 1,   0x08, 0x00, 4, 1, 2 }, /* Samsung AB-MGCL 2x2GB (Mariko) */
+    { "micron-wte",     255, 0x04, 0x10, 4, 1, 2 }, /* Micron WT:E 2x2GB (Mariko) */
+    { "micron-wtf",     255, 0x05, 0x00, 4, 1, 2 }, /* Micron WT:F 2x2GB (Mariko) */
+    { "micron-wtb",     255, 0x07, 0x00, 4, 1, 2 }, /* Micron WT:B 2x2GB (Mariko) */
+    { "micron-wtb-8gb", 255, 0x07, 0x00, 4, 2, 2 }, /* Micron WT:B 2x4GB (Mariko) */
+    { "hynix-nme",      6,   0x04, 0x00, 4, 1, 2 }, /* SK Hynix NME 2x2GB (Mariko) */
+    { "hynix-nee",      6,   0x06, 0x00, 4, 1, 2 }, /* SK Hynix NEE 2x2GB (Mariko) */
+    { "hynix-nee-8gb",  6,   0x06, 0x00, 4, 2, 2 }, /* SK Hynix NEE 2x4GB (Mariko) */
+    { "hynix-x267",     6,   0x08, 0x00, 4, 1, 2 }, /* SK Hynix x267 2x2GB (Mariko) */
 };
 #define EMC_DRAM_DEFAULT 0
 
@@ -444,55 +443,6 @@ static void emc_dram_apply_topology(tegra_emc *s, const emc_dram_module *m)
     s->adr_cfg.reg32 = (s->adr_cfg.reg32 & ~1u) | (m->ranks > 1 ? 1u : 0u);
     s->fbio_cfg7.reg32 = (s->fbio_cfg7.reg32 & ~0x6u) |
                          (m->channels > 1 ? 0x6u : 0x2u);
-}
-
-void tegra_emc_set_dram_type(int idx)
-{
-    const emc_dram_module *m;
-    tegra_emc *s;
-
-    if (idx < 0 || idx >= (int)ARRAY_SIZE(emc_dram_modules)) {
-        return;
-    }
-    m = &emc_dram_modules[idx];
-    s = (tegra_emc *)tegra_emc_dev;
-    if (s) {
-        s->dram_type = (uint32_t)idx;
-        emc_dram_apply_topology(s, m);
-    }
-    s = (tegra_emc *)tegra_emc0_dev;
-    if (s) {
-        s->dram_type = (uint32_t)idx;
-        emc_dram_apply_topology(s, m);
-    }
-    s = (tegra_emc *)tegra_emc1_dev;
-    if (s) {
-        s->dram_type = (uint32_t)idx;
-        emc_dram_apply_topology(s, m);
-    }
-}
-
-int tegra_emc_get_dram_type(void)
-{
-    tegra_emc *s = (tegra_emc *)tegra_emc_dev;
-
-    if (!s || s->dram_type >= ARRAY_SIZE(emc_dram_modules)) {
-        return EMC_DRAM_DEFAULT;
-    }
-    return (int)s->dram_type;
-}
-
-int tegra_emc_dram_count(void)
-{
-    return ARRAY_SIZE(emc_dram_modules);
-}
-
-const char *tegra_emc_dram_label(int idx)
-{
-    if (idx < 0 || idx >= (int)ARRAY_SIZE(emc_dram_modules)) {
-        return NULL;
-    }
-    return emc_dram_modules[idx].label;
 }
 
 static uint64_t tegra_emc_priv_read(void *opaque, hwaddr offset,

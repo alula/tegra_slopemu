@@ -16,6 +16,12 @@
 #include "exec/ram_addr.h"
 #include "write_tracker.h"
 
+/*
+ * The dirty log is cleared by whole words of its bitmap, whatever the range
+ * asked for. DRAM starts at a multiple of this (find_ram_offset()).
+ */
+#define DIRTY_LOG_ALIGN ((hwaddr)BITS_PER_LONG << TARGET_PAGE_BITS)
+
 static struct {
     QemuMutex lock;
     MemoryRegion *dram;
@@ -40,12 +46,16 @@ static uint64_t tegra_dram_write_seq(hwaddr offset, hwaddr len)
     uint64_t seq = 0;
 
     if (cpu_physical_memory_get_dirty(base + offset, len, DIRTY_MEMORY_VGA)) {
+        hwaddr start = QEMU_ALIGN_DOWN(offset, DIRTY_LOG_ALIGN);
+        hwaddr end = MIN(QEMU_ALIGN_UP(offset + len, DIRTY_LOG_ALIGN),
+                         memory_region_size(tracker.dram));
         g_autofree DirtyBitmapSnapshot *snap =
-            cpu_physical_memory_snapshot_and_clear_dirty(tracker.dram, offset, len,
+            cpu_physical_memory_snapshot_and_clear_dirty(tracker.dram, start, end - start,
                                                          DIRTY_MEMORY_VGA);
         uint64_t next = ++tracker.seq;
 
-        for (uint64_t page = first; page <= last; page++) {
+        /* Also the pages around the range: their writes are not in the log any more. */
+        for (uint64_t page = start >> TARGET_PAGE_BITS; page < end >> TARGET_PAGE_BITS; page++) {
             if (cpu_physical_memory_snapshot_get_dirty(snap,
                     base + (page << TARGET_PAGE_BITS), TARGET_PAGE_SIZE)) {
                 tracker.page_seq[page] = next;
